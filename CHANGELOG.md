@@ -1,0 +1,228 @@
+# Journal des versions de kstore
+
+Les notes de chaque section sont reprises telles quelles dans les releases et affichées par le bouton
+« Mettre à jour kstore » (page Mises à jour).
+
+## 1.6.1 — 2026-12-20
+- **Mises à jour depuis GitHub** : nouvelle source « github » (releases publiques de `gregoryrochevirt/kstore`, API GitHub sans jeton, assets `kstore_X.Y.Z_all.deb` + `.deb.sha256`, brouillons et préversions ignorés). C'est la source par défaut d'une installation neuve : « Vérifier les mises à jour » (À propos) et le bouton « Mettre à jour kstore » marchent sans aucun réglage. Le jeton GitLab n'est envoyé qu'à la source « gitlab ». Une machine dont la source n'a jamais été enregistrée passe sur GitHub ; une source enregistrée (GitLab, HTTP) est conservée.
+- Vérification automatique des mises à jour **toutes les 24 h** par défaut (6 h avant), toujours réglable de 1 à 168 h dans Mises à jour > Source.
+- Valeurs par défaut neutres : plus d'adresse de dépôt interne comme source par défaut, exemples d'adresses et de domaines génériques dans l'interface, préfixe IQN/NQN proposé `iqn.2026-11.lan.kstore:` / `nqn.2026-11.lan.kstore:`, mainteneur et source du paquet = dépôt GitHub public.
+- Profil ISO « testad » : redirecteur DNS du DC de test = passerelle par défaut de la machine (plus d'adresse en dur).
+- `kstore-ctl seal` (modèle d'OVA) vide aussi les journaux de `/var/log` (dont ceux de l'installateur), les historiques shell, `known_hosts` et les baux DHCP de la machine modèle.
+- Le paquet embarque le README public (`/usr/share/doc/kstore/README.md`).
+
+## 1.6.0 — 2026-12-20
+- **Interface en anglais** : choix Français / English dans la barre du haut et sur la page de connexion, gardé par utilisateur (`PUT /api/me/lang`), langue du navigateur par défaut ; toute l'interface traduite, y compris les assistants HA, les schémas et les messages courants du serveur (dictionnaire `static/i18n/en.json`, `K.t`) ; dates, tailles et pluriels selon la langue. La page de doc `docs/ha-actif-passif.html` reste en français.
+- **À propos de kstore** (menu utilisateur) : version, auteurs, dépôt, licence, source des mises à jour et bouton « Vérifier les mises à jour » (`GET /api/about`).
+- Licence AGPL-3.0-or-later : fichier `LICENSE`, `/usr/share/doc/kstore/copyright` dans le paquet (format DEP-5).
+- **QNAP TS-459 Pro+ (et TS-x59 Pro)** : nouveau service `kstore-hw`, actif seulement sur ces machines. L'écran affiche le nom, l'adresse de management, l'état, le rôle HA, la capacité et les températures (boutons Enter / Select pour changer de page, extinction après une minute sans appui) ; le voyant d'état passe au vert, à l'orange ou au rouge clignotant selon les alertes, les voyants des baies signalent un disque défaillant ; le ventilateur suit les températures du processeur, de la carte et des disques (pleine vitesse au moindre doute) ; bip seulement en cas d'alerte grave (réglable). Page Administration → Matériel. Pas encore éprouvé sur un QNAP.
+- HA : icônes des autres nœuds du cluster dans la barre du haut, à côté du nom de la machine (lien vers leur interface, point vert / orange / rouge selon l'état ; remplace la carte « Cluster » du tableau de bord, retirée), icône « ouvrir » à côté du nom des nœuds dans les schémas, boutons Mettre à jour / Redémarrer / Éteindre pour un nœud en maintenance (`POST /api/ha/noeud`), remplacement d'un nœud perdu ou en maintenance par une machine neuve (`POST /api/ha/remplacer`, resynchro complète). Opérations d'agent `poweroff` et `ha.remplacer`.
+- HA, schémas : réplication découpée au passage des câbles de stockage (3 nœuds) ; situation « Panne de deux nœuds » (doc) ; raccordement de la doc qui suit la situation (3 modes).
+- HA à 3 nœuds sans témoin (quorum 2/3) : anneau DRBD 8.4 de trois ressources, trois adresses de stockage, gel puis
+  retrait d'un nœud isolé, mémoire commune des copies à jour ; assistant, page HA et schémas à 3 nœuds. Unité
+  `kstore-ha.service` : `StateDirectory=kstore-ha`.
+- HA à 3 nœuds : « Modifier le réseau » (management, stockage, adresses A / B / C, nœud par nœud) et variantes VLAN
+  du schéma de raccordement (page HA et page de doc).
+- Page Administration → Journaux : téléchargement d'un paquet de logs de support (secrets masqués, option paquet du
+  partenaire HA) et envoi vers un serveur syslog distant (UDP / TCP / TLS, sévérité minimale, file disque, message
+  de test). Dépendances `rsyslog`, `rsyslog-gnutls`.
+- HA : pools ZFS sur disque répliqué (import / export à la bascule, `cachefile=none`).
+- HA : SMB joint à Active Directory — compte machine commun au cluster (`net offlinejoin`, blob recopié au pair),
+  nom NetBIOS = nom du cluster, noms DNS vers les adresses du cluster ; le refus AD + HA est retiré.
+- Profil testad : mappage S-1-1-0 ajouté à la provision du DC (Samba 4.22).
+- Témoin : bouton « Ajouter un cluster » ; assistant HA : agrégats et port de réplication exclus du management / stockage,
+  stockage par défaut sur une interface existante.
+
+- Actif / actif : un nœud qui démarre seul reprend sans « Forcer » quand le témoin confirme qu'il était le dernier serveur ou que sa copie était à jour (mémoire par ressource du témoin) ; sinon il attend avec un message clair. Actif / passif : reste manuel.
+- Actif / actif : témoin arrêté et réplication coupée en même temps → chaque nœud continue de servir ses données tant que le pair répond par le management.
+- Actif / actif : le nœud revenu reprend la réplication en écartant sa copie divergente quand le pair sert la ressource ; une reprise incomplète ne pose plus l'adresse (évite la perte permanente PDL côté ESXi) ; un groupe d'une ressource non détenue n'est plus proposé à la suppression.
+- Réplication : réseau dédié obligatoire (refus dans le même réseau que le management ou le stockage) ; ports dédiés choisis dans l'assistant et dans « Modifier le réseau », plusieurs ports → agrégat `bondrep` active-backup ; schéma « bondrep = ens35 + ens37 ».
+- Haute disponibilité **actif / actif avec témoin** : deux ressources répliquées (A et B), chacune servie par un nœud sur sa propre adresse ; témoin `kstore-witness` (3e kstore, UDP 7796) qui départage en cas de coupure ; maintenance et retour automatique ; conversion d'un cluster actif / passif (« Passer en actif / actif ») ; rôle « Témoin » dans l'assistant. L'actif / passif est inchangé.
+- Actif / actif : gel des écritures d'une ressource à la perte du pair, le temps de consulter le témoin (`kstore.fence`, DRBD `fencing resource-and-stonith`) ; un nœud isolé n'acquitte plus d'écritures perdues ensuite.
+- NFS : `nfs-server` relancé à l'application quand des exports existent et qu'il n'est pas actif (échec au démarrage sur un volume haute disponibilité pas encore monté).
+- Haute disponibilité : une deuxième carte de management, de stockage ou de réplication apparaît sur les schémas (une carte coupée s'écrit en rouge). Une deuxième carte de réplication est signalée « hors DRBD » : la copie n'utilise qu'un chemin.
+- Haute disponibilité, schéma du raccordement : Administration en tête, puis réseau de management (affiché en réseau, ex. 10.0.0.0/24), les deux nœuds, le réseau de stockage et ses utilisateurs en dessous ; dans chaque nœud Management, Réplication (avec le disque de données HA), Stockage ; ports centrés ; « Disque système » retiré.
+- Haute disponibilité : nœuds à place fixe sur les schémas (seul l'actif change à la bascule) ; « Ses données » suit la réplication réelle (copie en retard, seule copie à jour) ; encadrés « Réplication coupée » et « Surveillance par un seul chemin ».
+- Interface : les fichiers de l'interface sont rechargés après une mise à jour (clé de cache liée à leur date).
+- Haute disponibilité : un câble ou une interface coupé apparaît en rouge sur les schémas (management, stockage, réplication), la surveillance par un seul chemin en orange.
+- Haute disponibilité : l'état réel du cluster (nœud actif, adresses, cartes, réplication, derniers échanges) est affiché directement sur les schémas ; les anciennes cartes d'informations sont retirées.
+- Interface : le rafraîchissement automatique d'une page ne ramène plus en haut.
+- Haute disponibilité : après une bascule, l'ancien nœud actif pouvait garder l'IP du cluster (deux nœuds avec la même adresse) ; corrigé, et un nœud passif rend désormais l'IP s'il la porte encore.
+- Haute disponibilité : schéma illustré du cluster (fonctionnement actif / passif, maintenance, panne) et du raccordement, affiché dans la page.
+- Toutes les pages : la création se fait par le bouton du haut (Nouveau groupe de disques, Nouveau volume, Nouveau quota, Nouveau partage, Nouvelle cible, Nouvel utilisateur, Nouveau groupe, Nouveau jeton) ; les petits boutons « + » des sections sont retirés.
+- Tableau de bord : barres de la carte Capacité raccourcies d'un quart ; pourcentage et taille sur une seule ligne.
+- Tableau de bord : la carte Santé n'affiche plus le bandeau « Aucune alerte » quand tout va bien ; la liste de contrôles suffit.
+
+## 1.5.1 — 2026-12-20
+
+**Haute disponibilité : plus de nœud à court de mémoire pendant une resynchronisation.** Quand le nœud passif
+redémarrait ou tombait pendant que le disque répliqué se synchronisait, le nœud actif pouvait remplir toute sa mémoire
+en quelques minutes et tout arrêter (le noyau tuait les services). Cause : l'envoi « zéro copie » de DRBD garde des
+pages tant que l'ancienne connexion réseau vers le pair disparu n'est pas abandonnée (jusqu'à 15 min) et la
+resynchronisation suivante empile ses pages derrière. kstore fait désormais envoyer DRBD par copie, et un nœud qui
+s'arrête coupe proprement la réplication avant le réseau. Aucun réglage à faire : effet dès la mise à jour.
+
+**Haute disponibilité depuis l'OVA : renommer le nœud ne bloque plus le disque répliqué.** Une OVA démarre sous le
+nom `kstore` ; après l'avoir renommée (page Système), « Nouveau groupe » sur le disque répliqué échouait
+(« No device found for /dev/drbd/by-res/kha/0 ») tant que le nœud n'avait pas redémarré. Le changement de nom
+relance désormais udev, et la création du cluster vérifie que le disque répliqué est bien présent.
+
+**Haute disponibilité : l'IP du cluster n'arrive sur le nouveau nœud actif qu'une fois ses partages et cibles
+prêts.** Avant, elle était posée dès le début de la bascule : les clients iSCSI qui se reconnectaient pendant la
+préparation étaient refusés, et un ESXi déclarait alors le chemin mort jusqu'à son contrôle périodique (jusqu'à
+5 minutes). Côté ESXi, régler `Disk.PathEvalTime` à 30 s (section Haute disponibilité du README) borne ce cas.
+
+**Accès SSH de maintenance** (page Accès & sécurité) : une OVA, l'ISO générique et l'image Raspberry Pi livrent le
+compte console `kstore-ops` verrouillé et sans clé. L'administrateur peut maintenant y déposer une ou plusieurs clés
+publiques SSH (et un mot de passe sudo s'il le souhaite) pour un diagnostic, puis refermer l'accès. Confirmation par
+le nom de la machine et le code TOTP, opération inscrite au journal d'audit.
+
+## 1.5.0 — 2026-12-19
+
+**Haute disponibilité : management séparé du stockage.** Le management et le stockage (qui porte l'IP flottante du
+cluster) sont chacun, au choix, une interface existante ou un VLAN créé par kstore (interface, numéro et adresse au
+choix) : deux ports, une seule carte avec le stockage ou le management en VLAN, ou deux VLAN. Le stockage sur l'interface de management, ou une IP flottante dans le réseau de management, sont refusés.
+L'IP flottante est remise en place automatiquement si une modification réseau l'a retirée du nœud actif.
+
+**Interface au style VMware NSX.** Toute l'interface d'administration reprend l'esthétique de NSX : barre noire,
+barre d'onglets par rubrique, cartes à coins de 3 px et filets de 1 px, titres fins, boutons cyan en capitales,
+couleurs de section limitées aux icônes. Aucune fonction ne change.
+
+**Modifier le réseau d'un cluster en service.** Bouton « Modifier le réseau » (page Haute disponibilité) :
+management, stockage (port ou VLAN) et IP du cluster se changent sans recréer le cluster ; un écart d'IP du cluster
+entre les deux nœuds est signalé. Corrigé : la page Réseau ne plante plus sur une carte éteinte, et l'IP du cluster
+n'est plus jamais enregistrée comme adresse fixe d'un nœud.
+
+**Tableau de bord : réseau par usage.** La carte Réseau affiche Management, Stockage et Réplication au lieu des noms
+d'interfaces (visibles au survol).
+
+## 1.4.0 — 2026-12-19
+
+**Haute disponibilité actif / passif** (page Infrastructure → Haute disponibilité) : deux nœuds, disque de données
+répliqué en synchrone par DRBD (protocole C), IP flottante, bascule automatique sans arbitre (pair muet 10 s sur
+deux chemins : réplication et management), **mode maintenance** (bascule propre vers le pair, aucune promotion
+automatique du nœud en maintenance), copie automatique de l'état désiré et des secrets vers le nœud passif, même
+identité des LUN iSCSI / NVMe sur les deux nœuds. Démon `kstore-ha`, dépendances `drbd-utils`, `iputils-arping`.
+Détail : README, « Haute disponibilité actif / passif ».
+
+## 1.3.0 — 2026-12-05
+
+**Raspberry Pi 3 / 4 (arm64)** : image `kstore-1.3.0-raspi-arm64.img.xz` à flasher sur carte SD ou SSD USB
+(Raspberry Pi Imager, image personnalisée, ou `dd`). Même kstore que sur PC / VM : moteur, API, interface, assistant
+de premier démarrage, code d'enrôlement en console, aucune mise à jour automatique.
+- Base : image officielle de l'équipe Cloud de Debian `debian-13-raspi-arm64` (version 20261130-2678, vérifiée par
+  SHA512), noyau Debian `linux-image-arm64`, `raspi-firmware` ; personnalisée dans un chroot arm64
+  (`packaging/build-raspi.sh`, qemu-user-static) : paquet kstore, ZFS compilé par DKMS pour le noyau de l'image,
+  SSH par clé seulement, `unattended-upgrades` retiré, partition racine agrandie à toute la carte au premier démarrage
+  (`kstore-growroot`).
+- Disques : la carte SD système (racine et `/boot/firmware`) est exclue des disques de données, les zones eMMC
+  (`mmcblkNbootN`, `rpmb`) ignorées ; type « carte SD », « SSD (USB) » ; SMART sans objet sur carte SD, lu sur les
+  disques USB / NVMe qui le transmettent.
+- Tableau de bord et Système : modèle de la carte (device tree), architecture, température (`cpu-thermal`), alerte à
+  80 °C (critique à 85 °C).
+- Image Pi : `smartd` lancé avec `-q never` (reste actif sans disque SMART, au lieu d'un service en échec sur un Pi
+  qui n'a que sa carte SD).
+- Code d'enrôlement affiché aussi sur la console série (`kstore-firstboot` passe avant toutes les consoles, plus
+  seulement avant `tty1`).
+- Réseau : interfaces Wi-Fi (`wlan0`) affichées mais non gérées (Ethernet seulement dans netplan).
+- Retenues de paquets : noyau et en-têtes de l'architecture de la machine (`linux-image-arm64` sur Pi),
+  `raspi-firmware`.
+- Outils : `tools/qemu-arm64.sh` (validation sous QEMU aarch64 : machine `virt` avec le même noyau et la même racine,
+  disques de données en USB ; machine `raspi4b` pour le démarrage), `tools/test-installation.py` détecte l'adresse
+  de ce poste vue par la machine testée, `packaging/ci-release.py --ajout` (image ajoutée à une release).
+
+## 1.2.1 — 2026-12-05
+
+Aucun changement de fonction : livrables reconstruits pour que le README embarqué dans le paquet ne décrive plus que
+la base Debian 13.
+- Documentation : anciennes captures de l'interface qui affichaient l'ancienne base retirées, captures de l'interface et
+  de l'assistant Active Directory refaites sur une installation 1.2.1 ; étude `docs/nas-proposition.md` réécrite
+  sur Debian 13.
+- Outils : `tools/test-installation.py --captures` (captures de l'interface et de l'assistant AD sur la VM de test,
+  identifiants gardés en mémoire) ; `tests/integration/client.py` : les variables d'environnement `KSTORE_*` /
+  `TESTAD_*` priment sur `secrets.env`.
+- Releases GitLab antérieures (1.0.2, 1.1.0, 1.2.0) retirées : la 1.2.1 est la seule version publiée.
+
+## 1.2.0 — 2026-12-05
+
+Base **Debian 13 « trixie »** (13.8) installée par debian-installer, sans aucune mise à jour automatique. Mêmes
+fonctions, même interface, même API.
+- Pourquoi : à la validation de la 1.1.0, `unattended-upgrades` a installé 60 paquets au démarrage (Samba compris)
+  sans passer par la page Mises à jour de kstore.
+- Aucune mise à jour automatique : l'installateur n'installe pas `unattended-upgrades` (`pkgsel/update-policy none`),
+  le paquet kstore le déclare en conflit et livre `/etc/apt/apt.conf.d/20kstore-pas-de-maj-auto`. Les paquets Debian
+  se mettent à jour uniquement depuis la page Mises à jour.
+- ISO : debian-installer + preseed (`iso/preseed.cfg.in`) sur l'ISO netinst Debian 13.8.0 ; mêmes options de `iso/build-iso.sh` (DHCP ou `--net`, clé SSH, hash du mot de passe console).
+- Réseau géré par netplan (renderer networkd) et systemd-resolved, dépendances du paquet ;
+  ifupdown est retiré à l'installation.
+- ZFS : `zfs-dkms` + `zfsutils-linux` (dépôt contrib), module compilé pour le noyau installé.
+- Paquet : dépendances Debian (`python3-python-multipart`, `netplan.io`, `systemd-resolved`), conflit avec
+  `samba-ad-dc` (recommandé par `samba` : il activait un service de contrôleur de domaine), redémarrage requis
+  signalé après l'installation d'un noyau (`/etc/kernel/postinst.d/zz-kstore-reboot-required`), libellés « paquets
+  Debian » dans l'interface.
+- NFS : `rpc-svcgssd.service` masqué (NFS en sec=sys ; il échouait dès qu'un keytab existait après une jonction AD).
+- Outils : `tools/test-installation.py` (validation réelle d'une installation neuve), `tools/vsphere.py key`,
+  `create --guest` (défaut `debian12_64Guest`, les ESXi refusant `debian13_64Guest`).
+- CI : tests unitaires et construction du paquet sous `debian:13`, avec les bibliothèques Python de l'archive Debian.
+
+## Outillage hors paquet — 2026-12-05
+
+Rien ne change dans le paquet (le .deb 1.1.0 reste celui du 2026-11-29).
+- CI GitLab, job `release` : l'API est appelée sur une adresse interne configurable (`KSTORE_GITLAB_API`) et toute
+  réponse non JSON fait échouer le job. Avant, l'URL publique passait par un proxy d'authentification qui répondait
+  une page de connexion HTML : le job était « réussi » sans rien publier.
+- `tools/vsphere.py` : `stats` (quickStats vCenter), `ds-ls` / `ds-rm` (dossier de travail `kstore/` du datastore
+  seulement), `info` affiche le port group et l'ISO de chaque carte / lecteur.
+- `tools/captures-ad.py` (captures de la sortie et de l'assistant de jonction AD, domaine de test seulement),
+  `tools/mesures-ressources.sh` (CPU / RAM par processus kstore, smbd, winbindd, nfsd).
+
+## 1.1.0 — 2026-11-29
+
+Refonte complète de l'interface web (même API, mêmes fonctions).
+- Thème sombre façon NSX / Clarity : coins arrondis, textes de 12 px minimum, contrastes AA, plus de rouge vif (rouge
+  désaturé réservé aux erreurs et aux actions destructrices).
+- Navigation latérale à un seul niveau, une entrée par section (Tableau de bord, Disques, Volumes, Snapshots, Partages
+  NFS / SMB, iSCSI / NVMe, Utilisateurs & groupes, Active Directory, Réseau, Système, Mises à jour, Accès & sécurité,
+  Configuration, Journal d'audit). Chaque section a son icône, sa couleur d'accent et un en-tête marqué avec fil
+  d'Ariane. Les anciennes adresses (#/storage, #/system?tab=…) sont redirigées.
+- Icônes partout (jeu Lucide embarqué dans le paquet, licence ISC, aucun CDN) ; logo kstore en SVG.
+- Pages en liste d'objets avec panneau de détail latéral ; assistants pas à pas (volume, groupe de disques, partage,
+  cible iSCSI/NVMe, utilisateur, politique de snapshots, jonction AD, bond/VLAN/bridge) ; options avancées repliées.
+- Changements en attente : les modifications de l'état désiré s'accumulent dans un brouillon (barre en bas de page),
+  puis aperçu du plan, application et retour arrière automatique comme avant.
+- Tableau de bord : jauge de capacité, disques et état SMART, services NFS/SMB/iSCSI/NVMe, réseau, alertes et points
+  de contrôle, dernières opérations, mises à jour, écart de configuration.
+- Nouvelle page de connexion et nouvel assistant de premier démarrage.
+- API : ajout des points de lecture `GET /api/dashboard` (synthèse, SMART mis en cache 5 min) et `GET /api/updates/last`
+  (indicateur de mise à jour léger) ; fichiers statiques versionnés (`?v=<version>`) pour ne jamais garder l'ancienne
+  interface en cache après une mise à jour.
+
+## 1.0.2 — 2026-11-29
+
+- Paquet : les .pyc compilés à l'exécution sont supprimés avant chaque mise à jour ou retrait (prerm) et après chaque
+  installation (postinst) — une construction reproductible garde des dates de fichiers identiques d'une version à
+  l'autre, Python aurait sinon pu exécuter le code compilé de la version précédente.
+- Mise à jour de kstore : un paquet dont l'installation a échoué est retiré des versions conservées après le retour
+  arrière ; l'indicateur « mise à jour disponible » est recalculé sur la version réellement installée.
+- Installation neuve : certificat autosigné de nouveau généré au premier démarrage (appel orphelin corrigé) ; pyflakes
+  ajouté à la CI.
+- Démarrage : clés d'hôte SSH régénérées si absentes (modèle scellé) sans cycle d'ordonnancement systemd ; cibles
+  iSCSI/NVMe sautées par la restauration LIO rétablies automatiquement par le moteur.
+- Mises à jour apt : sortie d'apt diffusée ligne à ligne dans le journal en direct.
+- Modèle OVA : `kstore-ctl seal [--poweroff]` (secrets, certificat, base, clés SSH, identifiant machine retirés ;
+  comptes console verrouillés).
+
+## 1.0.1 — 2026-11-29
+
+- Mises à jour de kstore sans GitLab : source « serveur HTTP » (kstore-latest.json) ou envoi du .deb depuis la page.
+- Réseau : les membres d'un bond/bridge suivent la MTU de l'agrégat ; erreurs de saisie renvoyées en 400.
+- Moteur : l'unité en échec est elle aussi défaite ; agrandissement des volumes disque/RAID détecté sur la taille réelle
+  du système de fichiers ; ACL de groupes AD (échappements getfacl).
+- Interface : un état désiré sans changement réel est tout de même enregistré comme révision.
+
+## 1.0.0 — 2026-11-29
+
+Première version : moteur root (plan/apply avec retour arrière automatique), interface web HTTPS, stockage
+(LVM, ext4/XFS, RAID mdadm, ZFS, snapshots planifiés, quotas), partages NFS/SMB/iSCSI/NVMe-TCP, identités locales
+et Active Directory, réseau (bonds, VLAN, MTU, IPv6, routes, pare-feu nftables), mises à jour apt et kstore,
+sauvegarde/restauration chiffrée de la configuration, audit chaîné, Keycloak OIDC et compte local de secours TOTP.

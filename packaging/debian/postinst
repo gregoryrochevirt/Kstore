@@ -1,0 +1,65 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  getent group kstore >/dev/null || addgroup --system kstore
+  getent passwd kstore >/dev/null || adduser --system --ingroup kstore --home /var/lib/kstore --no-create-home \
+    --shell /usr/sbin/nologin --gecos "kstore API" kstore
+  install -d -m 0750 -o kstore -g kstore /var/lib/kstore
+  install -d -m 0700 -o kstore -g kstore /var/lib/kstore/secrets
+  install -d -m 0750 -o kstore -g kstore /var/lib/kstore/updates
+  install -d -m 0700 /var/lib/kstore-agent /var/lib/kstore-agent/debs
+  install -d -m 0755 /etc/kstore /srv/kstore /srv/kstore/.snap /etc/exports.d /etc/nfs.conf.d
+  install -d -m 0700 /etc/kstore/secrets
+  install -d -m 0750 -g kstore /etc/kstore/tls
+  [ -f /etc/exports.d/kstore.exports ] || : > /etc/exports.d/kstore.exports
+  # smb.conf : remplacé par les globales kstore au premier apply ; registre activé dès maintenant
+  if ! grep -q "registry shares = yes" /etc/samba/smb.conf 2>/dev/null; then
+    [ -f /etc/samba/smb.conf ] && cp -n /etc/samba/smb.conf /etc/samba/smb.conf.avant-kstore || true
+    cat > /etc/samba/smb.conf <<'SMB'
+# Généré par kstore (installation) — globales uniquement ; partages dans le registre Samba.
+[global]
+   workgroup = WORKGROUP
+   server string = kstore
+   server role = standalone server
+   security = user
+   passdb backend = tdbsam
+   registry shares = yes
+   disable netbios = yes
+   smb ports = 445
+   map to guest = never
+   load printers = no
+   printing = bsd
+   printcap name = /dev/null
+   disable spoolss = yes
+   logging = systemd
+SMB
+  fi
+  systemctl disable --now nmbd.service >/dev/null 2>&1 || true
+  # NFS en sec=sys uniquement : rpc-svcgssd (Kerberos NFS) démarre dès qu'un keytab existe (jonction AD) et échoue faute
+  # de principal nfs/ ; masqué pour ne pas laisser une unité en échec (constaté sous Debian 13, 2026-12-05)
+  systemctl mask rpc-svcgssd.service >/dev/null 2>&1 || true
+  # rsyslog ne sert qu'à l'envoi vers un serveur syslog distant (page Journaux) : arrêté tant qu'aucun serveur n'est
+  # réglé (journald garde les journaux localement ; pas de doublon dans /var/log)
+  if [ ! -e /etc/rsyslog.d/60-kstore-distant.conf ]; then systemctl disable --now rsyslog.service >/dev/null 2>&1 || true; fi
+  # build reproductible : mtime fixés (SOURCE_DATE_EPOCH) → un .pyc d'une autre version paraîtrait à jour ; on les
+  # supprime pour que Python recompile la version installée
+  find /usr/lib/python3/dist-packages/kstore -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+  systemctl daemon-reload
+  systemctl enable kstore-agent.service kstore-firstboot.service kstore-api.service kstore-firewall.service kstore-sshkeys.service rtslib-fb-targetctl.service \
+    smbd.service nfs-server.service >/dev/null 2>&1 || true
+  # emplacement « wants » corrigé en 1.0.2 (sysinit.target) : reenable remplace l'ancien lien multi-user
+  systemctl reenable kstore-sshkeys.service >/dev/null 2>&1 || true
+  # DRBD déjà chargé (mise à jour d'un nœud HA) : envoi par copie tout de suite (voir /usr/lib/modprobe.d/kstore-drbd.conf)
+  [ -w /sys/module/drbd/parameters/disable_sendpage ] && echo Y > /sys/module/drbd/parameters/disable_sendpage || true
+  systemctl restart kstore-agent.service
+  # façade QNAP (écran, voyants, ventilateur) : l'unité ne démarre que sur un QNAP TS-x59 Pro reconnu (ExecCondition)
+  systemctl enable kstore-hw.service >/dev/null 2>&1 || true
+  systemctl restart kstore-hw.service >/dev/null 2>&1 || true
+  # haute disponibilité configurée : le démon kstore-ha repart avec la nouvelle version (sans effet sur le rôle)
+  if [ -e /etc/kstore/ha.json ]; then systemctl enable kstore-ha.service kstore-drbd-arret.service >/dev/null 2>&1 || true; systemctl restart kstore-ha.service || true; systemctl start kstore-drbd-arret.service || true; fi
+  if [ -e /etc/kstore/witness.json ]; then systemctl enable kstore-witness.service >/dev/null 2>&1 || true; systemctl restart kstore-witness.service || true; fi
+  systemctl restart kstore-firstboot.service || true
+  systemctl restart kstore-api.service
+  systemctl start smbd.service nfs-server.service rtslib-fb-targetctl.service >/dev/null 2>&1 || true
+fi
+exit 0

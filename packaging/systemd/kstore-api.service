@@ -1,0 +1,32 @@
+[Unit]
+Description=kstore — API et interface web (HTTPS, utilisateur kstore sans privilège)
+After=kstore-agent.service kstore-firstboot.service network-online.target
+Wants=kstore-agent.service network-online.target
+
+[Service]
+Type=simple
+User=kstore
+Group=kstore
+EnvironmentFile=-/etc/kstore/api.env
+ExecStart=/usr/bin/python3 -c "from kstore.api.main import run; run()"
+Restart=on-failure
+RestartSec=2
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/kstore
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

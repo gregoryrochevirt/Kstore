@@ -1,0 +1,131 @@
+# kstore
+
+> ***"Artificial intelligence is amazing — don't trust it."***
+> kstore was written with the help of an AI: for all its talents, it sometimes gets things wrong, just like humans.
+> Check your backups 😊
+
+**kstore is a storage operating system built on Debian 13 "trixie", managed entirely from its own HTTPS web
+interface.** Disks, volumes, NFS / SMB / iSCSI / NVMe-over-TCP shares, Active Directory, snapshots, network,
+high availability and updates: everything is done in the browser, with a preview of every change and an automatic
+rollback if something fails.
+
+[Version française](README.fr.md) · [Releases (ISO, OVA, .deb)](https://github.com/gregoryrochevirt/kstore/releases/latest) · License: AGPL-3.0-or-later
+
+---
+
+## Screenshots
+
+| | |
+|---|---|
+| **Sign-in** (language picker top right)<br>![Sign-in](docs/captures/apercu/00-connexion.png) | **Dashboard** (English)<br>![Dashboard](docs/captures/apercu/20-en-dashboard.png) |
+| **Disks**<br>![Disks](docs/captures/apercu/02-disques.png) | **Volumes**<br>![Volumes](docs/captures/apercu/03-volumes.png) |
+| **NFS / SMB shares**<br>![Shares](docs/captures/apercu/04-partages.png) | **Logs** (support bundle, remote syslog)<br>![Logs](docs/captures/apercu/07-journaux.png) |
+| **High availability, active / active with witness**<br>![HA active / active](docs/captures/apercu/05-haute-disponibilite-actif-actif.png) | **High availability, 3 nodes** (English)<br>![HA 3 nodes](docs/captures/apercu/21-en-high-availability.png) |
+| **Updates**<br>![Updates](docs/captures/apercu/08-mises-a-jour.png) | **About kstore** (after "Check for updates")<br>![About](docs/captures/apercu/09-a-propos.png) |
+| **QNAP front panel** (mock-up, simulated data)<br>![QNAP hardware](docs/captures/apercu/10-materiel-qnap-maquette.png) | **Dashboard** (French)<br>![Tableau de bord](docs/captures/apercu/01-tableau-de-bord.png) |
+
+## Features
+
+**Storage**
+- Disks with SMART health, LVM (thin pools), ext4 / XFS, mdadm RAID, ZFS (DKMS, from Debian contrib).
+- Scheduled snapshots with retention (LVM thin or ZFS), optionally exposed as Windows "Previous Versions".
+- Project quotas on ext4 / XFS.
+
+**Shares**
+- NFS v3 / v4.2 exports, SMB shares with POSIX ACLs (local users or AD groups), iSCSI targets (LIO, CHAP and
+  mutual CHAP), NVMe-over-TCP subsystems.
+
+**Identities and access**
+- Local users and groups, Active Directory join (winbind), optional Keycloak / OpenID Connect sign-in with group →
+  role mapping (admin / operator / reader).
+- A local break-glass admin account with TOTP is always available; API tokens; tamper-evident audit log (SHA-256
+  chained, also sent to syslog).
+
+**Safe changes**
+- Every change goes through *desired state → plan → apply*: you see the plan before applying it, destructive steps
+  ask for the object name (and a TOTP code), and a failed step undoes everything already done.
+- Network changes (bonds, VLANs, MTU, IPv6, static routes, DNS, nftables firewall) are tried first and rolled back
+  automatically after 120 s unless you confirm them.
+- Encrypted backup / restore of the whole configuration.
+
+**High availability**
+- **Active / passive**: two nodes, synchronous block replication (DRBD, protocol C), floating storage address,
+  automatic failover after 10 s, maintenance mode with a clean switchover, replacement of a lost node.
+- **Active / active with witness**: each node serves its own half of the data (addresses A and B) and takes over
+  the other half if its peer fails; a small witness node breaks ties.
+- **3 nodes without witness**: three replicated resources in a ring, 2-out-of-3 quorum.
+- Management, storage and replication networks can be separated; clear diagrams of the cluster and of its cabling
+  follow the live state.
+
+**Operations**
+- Updates of Debian packages (list, security, hold, live apt log) and of kstore itself, with SHA-256 check and
+  automatic return to the previous version if the health check fails. **Nothing is ever installed automatically.**
+  kstore checks for a new version once a day (adjustable from 1 to 168 h).
+  New installations check the public GitHub releases of this repository (no token needed); a GitLab project, any
+  HTTP server or a manually uploaded `.deb` can be used instead.
+- Logs page: downloadable support bundle and forwarding to a remote syslog server (UDP, TCP or TLS).
+- **QNAP TS-x59 Pro / Pro+** support: front LCD and buttons, status and bay LEDs, fan control from CPU / board / disk
+  temperatures, buzzer on critical alerts. On any other machine this service stays inactive.
+- Web interface in **English and French** (per-user choice, browser language by default).
+
+## Installation
+
+Download the files from the [latest release](https://github.com/gregoryrochevirt/kstore/releases/latest) and check
+them against `SHA256SUMS` (`sha256sum -c SHA256SUMS --ignore-missing`).
+
+| File | Use |
+|---|---|
+| `kstore-X.Y.Z-amd64.iso` | Fully automatic installation on a physical machine or a VM (Debian 13 netinst + preseed). |
+| `kstore-X.Y.Z.ova` | Ready-made virtual machine (built and tested on VMware vSphere). |
+| `kstore_X.Y.Z_all.deb` | Package for an existing Debian 13 system; also used for updates. |
+
+### ISO
+
+> ⚠️ The installer asks **no questions**: it erases the **smallest disk** of the machine and installs Debian 13 +
+> kstore on it (LVM, GPT, UEFI or BIOS). Add your data disks afterwards (or leave them untouched: only the smallest
+> disk is used).
+
+1. Boot the machine on the ISO (DHCP network with Internet access to `deb.debian.org`, which provides the packages,
+   ZFS included). Secure Boot must be disabled (the ZFS module is unsigned).
+2. When installation is finished the machine reboots; the console shows `https://<ip>/` and an **enrollment code**.
+3. Open that address, enter the code, scan the TOTP QR code and create the local admin account.
+
+The installer uses a French locale and keyboard by default; the web interface follows the browser language.
+SSH is closed by default (key-only, console account locked); a maintenance SSH access can be opened temporarily from
+*Access & security*.
+
+### OVA
+
+Import the OVA (built as 4 vCPU / 8 GB RAM / one 40 GB system disk, adjust as needed), add data disks, power it on: each copy regenerates
+its SSH host keys, certificate and machine ID, then shows an enrollment code on the console. On VMware, set
+`disk.EnableUUID = TRUE` (VM powered off) so that data disks get stable `/dev/disk/by-id` names.
+
+### Debian package
+
+On a fresh Debian 13 system (main + contrib):
+
+```sh
+sudo apt install ./kstore_X.Y.Z_all.deb          # all dependencies come from the Debian archive
+sudo apt install zfs-dkms zfsutils-linux linux-headers-amd64   # optional, for ZFS
+```
+
+kstore takes over networking (netplan + systemd-networkd), Samba, NFS and LIO; install it on a dedicated machine.
+
+## Architecture in short
+
+- `kstore-agent`: root engine, reachable only through a Unix socket, exposing a closed list of operations
+  (inspect, plan, apply, roll back).
+- `kstore-api`: FastAPI application and vanilla-JS single-page interface, running as an unprivileged user, HTTPS on
+  port 443.
+- `kstore-ctl`: console tool (`enroll-code`, `reset-admin`, `seal`…).
+- Everything comes from the Debian 13 archive: no container, no external repository.
+
+Build from source: `packaging/build-deb.sh` (reproducible `.deb`), `iso/build-iso.sh --profile kstore --deb <deb>
+--out <iso>` (installer ISO). Unit tests: `python3 -m pytest -q tests/unit`.
+
+## License and authors
+
+kstore is free software under the **GNU Affero General Public License v3.0 or later** (see [LICENSE](LICENSE)).
+Lucide icons are under the ISC license.
+
+Authors: **Gregory Roche and Claude Code**.

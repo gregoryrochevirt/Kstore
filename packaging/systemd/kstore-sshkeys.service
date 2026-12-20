@@ -1,0 +1,14 @@
+[Unit]
+Description=kstore — clés d'hôte SSH propres à cette machine (après « kstore-ctl seal » d'un modèle OVA)
+# hors dépendances par défaut : doit passer avant ssh.socket, lui-même avant sockets.target/basic.target
+DefaultDependencies=no
+After=local-fs.target systemd-remount-fs.service
+Before=ssh.socket ssh.service sockets.target
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=sysinit.target

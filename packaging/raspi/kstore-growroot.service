@@ -1,0 +1,13 @@
+[Unit]
+Description=kstore — partition racine agrandie à toute la carte SD / au SSD USB (premier démarrage de l'image Raspberry Pi)
+After=local-fs.target
+Before=kstore-agent.service
+ConditionPathExists=!/var/lib/kstore/growroot.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kstore-growroot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

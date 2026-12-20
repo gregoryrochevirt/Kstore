@@ -1,0 +1,14 @@
+#!/bin/sh
+# kstore (image Raspberry Pi) : agrandit la partition racine jusqu'à la fin de la carte SD / du SSD USB, une seule fois.
+# L'image officielle Debian « raspi » agrandit le système de fichiers (x-systemd.growfs) mais pas la partition.
+set -eu
+FAIT=/var/lib/kstore/growroot.done
+src="$(findmnt -no SOURCE /)"
+disk="/dev/$(lsblk -no PKNAME "$src")"
+num="$(cat "/sys/class/block/$(basename "$src")/partition")"
+echo "kstore-growroot : $src (partition $num de $disk)"
+# code 1 de growpart = « NOCHANGE » (déjà à la taille maximale) : pas une erreur
+growpart "$disk" "$num" || [ $? -eq 1 ]
+resize2fs "$src"
+install -d -m 0750 "$(dirname "$FAIT")"
+date -Is > "$FAIT"

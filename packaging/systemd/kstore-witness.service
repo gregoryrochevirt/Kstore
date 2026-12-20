@@ -1,0 +1,33 @@
+[Unit]
+Description=kstore — témoin (3e voix) des clusters haute disponibilité actif / actif
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/kstore/witness.json
+
+[Service]
+Type=simple
+User=kstore
+Group=kstore
+ExecStart=/usr/bin/python3 -m kstore.witness
+Restart=always
+RestartSec=2
+RuntimeDirectory=kstore-witness
+RuntimeDirectoryMode=0750
+StateDirectory=kstore-witness
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

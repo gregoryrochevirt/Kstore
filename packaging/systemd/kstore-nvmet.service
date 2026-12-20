@@ -1,0 +1,12 @@
+[Unit]
+Description=kstore — restauration de la configuration NVMe/TCP (configfs nvmet)
+After=local-fs.target lvm2-monitor.service zfs-volumes.target network-online.target sys-kernel-config.mount
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/kstore-ctl nvmet-restore
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

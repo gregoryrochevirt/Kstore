@@ -1,0 +1,20 @@
+[Unit]
+Description=kstore — moteur root (socket Unix, sans réseau en écoute)
+After=local-fs.target lvm2-monitor.service systemd-udev-settle.service
+Wants=lvm2-monitor.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/python3 -m kstore.agent.server
+Restart=on-failure
+RestartSec=2
+# Pas de durcissement par espace de noms de montage (PrivateTmp, ProtectSystem, ReadWritePaths…) : le moteur monte
+# les snapshots et les volumes, ces montages doivent être visibles du système (smbd, nfsd, LIO).
+NoNewPrivileges=yes
+UMask=0022
+SystemCallArchitectures=native
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

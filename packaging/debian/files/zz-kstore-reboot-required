@@ -1,0 +1,7 @@
+#!/bin/sh
+# kstore : un nouveau noyau installé demande un redémarrage (Debian ne crée pas /run/reboot-required de lui-même) ;
+# signalé par la page Mises à jour. Appelé par le postinst du noyau avec sa version en $1.
+[ -d /run ] || exit 0
+touch /run/reboot-required 2>/dev/null || exit 0
+grep -qx "linux-image-$1" /run/reboot-required.pkgs 2>/dev/null || echo "linux-image-$1" >> /run/reboot-required.pkgs
+exit 0

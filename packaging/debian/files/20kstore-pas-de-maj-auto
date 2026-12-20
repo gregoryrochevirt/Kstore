@@ -1,0 +1,6 @@
+// kstore : aucune installation automatique ; les mises à jour passent par l'interface (page Mises à jour).
+APT::Periodic::Unattended-Upgrade "0";
+APT::Periodic::Download-Upgradeable-Packages "0";
+APT::Periodic::AutocleanInterval "0";
+// date de la dernière actualisation des listes, affichée par la page Mises à jour
+APT::Update::Post-Invoke-Success {"touch /var/lib/apt/periodic/update-success-stamp 2>/dev/null || true";};

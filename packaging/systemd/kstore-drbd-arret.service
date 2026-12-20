@@ -1,0 +1,18 @@
+[Unit]
+Description=kstore — haute disponibilité : réplication DRBD coupée proprement à l'arrêt, avant le réseau
+# Sans elle, un redémarrage arrête le réseau avec DRBD encore connecté : le pair ne voit qu'un délai dépassé
+# (« PingAck did not arrive in time ») et garde une socket TCP morte qui retransmet ~15 min (OOM du 2026-12-20).
+# À l'arrêt (ordre inverse) : après les services de stockage et kstore-ha (Before=), avant le réseau et le moteur.
+After=network.target systemd-networkd.service kstore-agent.service
+Before=kstore-ha.service rtslib-fb-targetctl.service nfs-server.service smbd.service kstore-nvmet.service
+ConditionPathExists=/etc/kstore/ha.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=-/usr/sbin/drbdadm disconnect all
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

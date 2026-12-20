@@ -1,0 +1,15 @@
+[Unit]
+Description=kstore — pare-feu nftables par service (/etc/kstore/nftables.conf)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target
+Wants=network-pre.target
+ConditionPathExists=/etc/kstore/nftables.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/kstore/nftables.conf
+
+[Install]
+WantedBy=multi-user.target

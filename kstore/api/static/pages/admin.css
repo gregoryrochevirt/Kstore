@@ -1,0 +1,44 @@
+/* kstore 1.1 — styles propres aux pages « admin » (les composants communs sont dans styles.css). */
+
+/* ---------------------------------------------------------------- réseau : brouillon, essai en cours, pare-feu */
+.net-draft { position: sticky; top: calc(var(--bars-h) + 8px); z-index: 20; display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap;
+  padding: 12px 14px; margin-bottom: 16px; border-radius: var(--r-lg); background: #2a2618; border: 1px solid #7a6232; box-shadow: var(--shadow); }
+.net-draft > .ico { color: var(--warn); margin-top: 2px; }
+.net-draft .pb-txt { flex: 1; min-width: 260px; }
+.net-draft .pb-title { color: #fbe6bd; font-weight: 600; font-size: 14px; }
+.net-draft .pb-list { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+.net-draft .pb-item { font-size: 12.5px; color: #f3dcae; background: rgba(0, 0, 0, .22); border-radius: 6px; padding: 1px 8px; }
+.net-draft details.adv { max-width: 520px; }
+.net-trial { border: 1px solid var(--warn-border); background: linear-gradient(100deg, rgba(232, 176, 79, .16), rgba(232, 176, 79, .04) 60%), var(--surface);
+  border-radius: var(--r-lg); padding: 16px 18px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 12px; }
+.net-trial-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.net-trial-head h2 { font-size: 18px; }
+.net-trial-ico { width: 48px; height: 48px; border-radius: 13px; display: flex; align-items: center; justify-content: center; background: var(--warn-bg);
+  border: 1px solid var(--warn-border); color: var(--warn); flex: none; }
+.net-trial-ico .ico { width: 26px; height: 26px; }
+.net-left { display: flex; flex-direction: column; align-items: flex-end; }
+.net-count { font-size: 34px; color: var(--text); font-weight: 300; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.fw-list { display: flex; flex-direction: column; gap: 8px; }
+.fw-row { display: grid; grid-template-columns: 28px minmax(200px, 1fr) minmax(0, 1.2fr) minmax(0, 1fr); gap: 12px; align-items: center; padding: 10px 12px;
+  border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--border-soft); }
+.fw-row .check { margin: 0; }
+.fw-row.off .fw-svc b { color: var(--text-2); }
+.fw-svc { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.fw-svc b { color: var(--text); font-size: 13.5px; }
+.fw-svc .otile { width: 32px; height: 32px; }
+@media (max-width: 900px) { .fw-row { grid-template-columns: 28px 1fr; } .fw-row .field { grid-column: 1 / -1; } }
+
+/* ---------------------------------------------------------------- administration */
+.upd-hero { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+.upd-hero .otile-lg { flex: none; }
+.upd-ver { display: flex; align-items: center; gap: 10px; font-size: 26px; color: var(--text); font-weight: 300; }
+.upd-ver .ico { color: var(--acc); }
+.upd-ver b { font-weight: 600; }
+.pkg-check { width: 16px; height: 16px; accent-color: #49afd9; }
+.verif { display: inline-flex; align-items: center; gap: 6px; }
+
+/* sélecteur de langue discret, en haut à droite de la carte de connexion / de l'assistant de premier démarrage */
+.login-card { position: relative; }
+.login-lang { position: absolute; top: 0; right: 0; }
+.login-lang-head { margin-left: auto; }
+.login-lang select, .login-lang-head select { width: auto; min-width: 0; height: 28px; padding: 2px 24px 2px 8px; font-size: 12px; }

@@ -1,0 +1,21 @@
+[Unit]
+Description=kstore — façade QNAP TS-x59 Pro (écran, boutons, voyants, ventilateur)
+Documentation=file:/usr/share/doc/kstore/README.md
+After=kstore-agent.service systemd-modules-load.service
+Wants=kstore-agent.service
+
+[Service]
+Type=simple
+# démarre seulement sur un QNAP reconnu (DMI puis puce IT8718) ; ailleurs l'unité reste inactive, sans erreur
+ExecCondition=/usr/bin/python3 -m kstore.hwd --detecter
+ExecStart=/usr/bin/python3 -m kstore.hwd
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+SystemCallArchitectures=native
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

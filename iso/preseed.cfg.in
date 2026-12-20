@@ -1,0 +1,77 @@
+#_preseed_V1
+# Installation automatique de kstore sur Debian 13 « trixie » (debian-installer, preseed).
+# Gabarit : les @@...@@ sont remplacés par iso/build-iso.sh. Référence : https://www.debian.org/releases/trixie/example-preseed.txt
+# et le manuel d'installation, annexe B (https://www.debian.org/releases/trixie/amd64/apb.fr.html).
+
+### Langue, clavier, heure
+d-i debian-installer/locale string fr_FR.UTF-8
+d-i keyboard-configuration/xkb-keymap select fr
+d-i time/zone string Europe/Paris
+d-i clock-setup/utc boolean true
+d-i clock-setup/ntp boolean true
+
+### Réseau (DHCP ou statique selon --net) ; nom imposé même si le DHCP en propose un autre
+d-i netcfg/choose_interface select auto
+@@NETCFG@@
+d-i netcfg/get_hostname string @@HOSTNAME@@
+d-i netcfg/get_domain string
+d-i netcfg/hostname string @@HOSTNAME@@
+d-i hw-detect/load_firmware boolean false
+
+### Miroir : archive officielle (main + contrib pour ZFS), sécurité et mises à jour
+d-i mirror/country string manual
+d-i mirror/http/hostname string deb.debian.org
+d-i mirror/http/directory string /debian
+d-i mirror/http/proxy string
+d-i apt-setup/cdrom/set-first boolean false
+d-i apt-setup/disable-cdrom-entries boolean true
+d-i apt-setup/contrib boolean true
+d-i apt-setup/non-free-firmware boolean true
+d-i apt-setup/services-select multiselect security, updates
+d-i apt-setup/enable-source-repositories boolean false
+
+### Comptes : pas de root (sudo pour kstore-ops), compte console verrouillé si aucun hash n'est fourni
+d-i passwd/root-login boolean false
+d-i passwd/user-fullname string kstore console
+d-i passwd/username string kstore-ops
+d-i passwd/user-password-crypted password @@PASSWORD_HASH@@
+
+### Disque système : le plus petit disque, LVM, tout l'espace, GPT (les disques de données sont ajoutés après coup)
+d-i partman/early_command string \
+  m=""; ms=0; for d in $(list-devices disk); do s=$(cat /sys/block/${d#/dev/}/size); \
+  if [ -z "$m" ] || [ "$s" -lt "$ms" ]; then m=$d; ms=$s; fi; done; debconf-set partman-auto/disk "$m"
+d-i partman-auto/method string lvm
+d-i partman-auto-lvm/guided_size string max
+d-i partman-auto/choose_recipe select atomic
+d-i partman-partitioning/choose_label select gpt
+d-i partman-partitioning/default_label string gpt
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-efi/non_efi_system boolean true
+d-i partman/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+
+### Paquets : SSH seulement (le reste vient du paquet kstore), mises à jour appliquées pendant l'installation,
+### AUCUNE mise à jour automatique ensuite (pas d'unattended-upgrades : tout passe par la page Mises à jour)
+tasksel tasksel/first multiselect ssh-server
+d-i pkgsel/include string open-vm-tools sudo curl ca-certificates openssl
+d-i pkgsel/upgrade select full-upgrade
+d-i pkgsel/update-policy select none
+popularity-contest popularity-contest/participate boolean false
+
+### Chargeur : GRUB EFI, copie aussi dans le chemin amovible (EFI/BOOT/BOOTX64.EFI) pour qu'une copie d'OVA, dont
+### la NVRAM est neuve, démarre
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean true
+d-i grub-installer/bootdev string default
+d-i grub-installer/force-efi-extra-removable boolean true
+
+### Fin : fichiers de l'ISO copiés dans le système, postinstallation (paquet kstore, netplan, durcissement), redémarrage
+d-i preseed/late_command string \
+  mkdir -p /target/var/cache/kstore-install; cp -a /cdrom/kstore/. /target/var/cache/kstore-install/; \
+  in-target /bin/bash /var/cache/kstore-install/postinstall.sh
+d-i finish-install/reboot_in_progress note

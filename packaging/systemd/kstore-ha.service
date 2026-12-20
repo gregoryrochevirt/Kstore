@@ -1,0 +1,34 @@
+[Unit]
+Description=kstore — haute disponibilité (surveillance des autres nœuds, bascules, copie de l'état)
+After=kstore-agent.service network-online.target
+Wants=network-online.target
+Requires=kstore-agent.service
+ConditionPathExists=/etc/kstore/ha.json
+
+[Service]
+Type=simple
+User=kstore
+Group=kstore
+ExecStart=/usr/bin/python3 -m kstore.had
+Restart=always
+RestartSec=2
+RuntimeDirectory=kstore-ha
+RuntimeDirectoryMode=0750
+StateDirectory=kstore-ha
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

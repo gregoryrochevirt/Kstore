@@ -1,0 +1,516 @@
+/* kstore — administration : Système (machine, services, certificat), Mises à jour (kstore + apt), Accès & sécurité
+   (Keycloak, compte de secours, jetons d'API), Configuration (export/import, révisions), Journal d'audit.
+   Une entrée de menu par page, aucun onglet. */
+'use strict';
+(function () {
+  const { h } = K;
+  const RES_LBL = { ok: 'réussi', done: 'terminé', applied: 'appliquée', rolled_back: 'défaite (retour arrière)', running: 'en cours', failed: 'échec', error: 'erreur', denied: 'refusé' };
+  const resPill = (r) => K.pill(RES_LBL[r] || r || '—', resKind(r), false);
+  const resKind = (r) => ['ok', 'done', 'applied'].includes(r) ? 'ok' : r === 'rolled_back' ? 'warn' : r === 'running' ? 'info' : 'danger';
+  const OP_ICON = (op) => /^login|logout/.test(op) ? 'log-in' : /^apply/.test(op) ? 'play' : /snapshot/.test(op) ? 'history' : /update|kstore/.test(op) ? 'circle-arrow-up'
+    : /network/.test(op) ? 'network' : /directory|ad\./.test(op) ? 'building-2' : /disk/.test(op) ? 'hard-drive' : /token|oidc|access|tls|setup/.test(op) ? 'shield-check'
+      : /config/.test(op) ? 'archive' : /service|reboot/.test(op) ? 'server-cog' : /user|password/.test(op) ? 'user' : 'activity';
+  const OP_SEC = (op) => /snapshot/.test(op) ? 'snapshots' : /network/.test(op) ? 'network' : /directory|ad\.|user|password/.test(op) ? 'identity'
+    : /disk/.test(op) ? 'disks' : /apply/.test(op) ? 'volumes' : 'system';
+
+  function rebootDialog() {
+    const host = (K.host && K.host.hostname) || (K.setup && K.setup.hostname) || '';
+    K.confirmDanger('Redémarrer ' + host, 'Tous les partages (SMB, NFS, iSCSI, NVMe/TCP) seront interrompus pendant le redémarrage.', host, async (c, totp) => {
+      await K.post('/api/reboot', { confirm: c, totp });
+      K.toast('Redémarrage demandé. L\'interface sera de retour dans une à deux minutes.', 'warn', 15000);
+    });
+  }
+
+  /* ================================================================== Système : machine, services, certificat */
+  K.pages.system = {
+    title: 'Système',
+    async render(el) {
+      const admin = K.can('admin');
+      const [hi, svc, st, t] = await Promise.all([K.get('/api/host'), K.get('/api/services'), K.state(), K.get('/api/tls')]);
+      K.host = hi;
+      const actifs = svc.filter((s) => s.active === 'active').length, echecs = svc.filter((s) => s.active === 'failed').length;
+      el.append(K.pageHead('Système', (hi.os && hi.os.name || '') + ' · noyau ' + (hi.os && hi.os.kernel || '?'),
+        admin ? K.btn('Redémarrer…', () => rebootDialog(), 'btn-danger', {}, 'power') : null,
+        { stats: [['clock', K.duree(hi.uptime), 'en service'], ['memory-stick', K.bytes(hi.mem && hi.mem.available), 'RAM libre'],
+          ['server-cog', actifs + '/' + svc.length, 'services actifs'], echecs ? ['triangle-alert', String(echecs), 'en échec'] : null] }));
+
+      // ------------------------------------------------------------------ machine
+      const grid = h('div', { class: 'grid' });
+      el.append(grid);
+      grid.append(K.card('Machine', K.kv([['Nom d\'hôte', h('b', {}, hi.hostname)], ['Système', hi.os && hi.os.name], ['Noyau', hi.os && hi.os.kernel],
+        ['Virtualisation', hi.virt === 'none' ? 'machine physique' : hi.virt],
+        ...(hi.model ? [['Modèle', hi.model]] : []), ['Architecture', hi.arch || '—'],
+        ...((hi.temps || []).length ? [['Température', hi.temps.map((t) => t.sensor + ' ' + K.num(+t.celsius, 1) + ' °C').join(' · ')]] : []),
+        ['En service depuis', K.duree(hi.uptime)],
+        ['Charge', (hi.load || []).map((x) => K.num(+x, 2)).join(' · ')],
+        ['Mémoire', h('span', {}, K.bar(K.pct((hi.mem.total - hi.mem.available), hi.mem.total)), K.bytes(hi.mem && hi.mem.available) + ' disponibles / ' + K.bytes(hi.mem && hi.mem.total))],
+        ['Heure', K.pill(hi.ntp_synchronized ? 'synchronisée' : 'NON synchronisée', hi.ntp_synchronized ? 'ok' : 'warn', 'clock')], ['Fuseau', hi.timezone],
+        ['Serveurs NTP', (hi.ntp_servers || []).join(', ') || 'valeurs par défaut de chrony']]), null, 'server'));
+      if (admin) {
+        const hn = K.input({ value: hi.hostname }), tz = K.input({ value: hi.timezone }), ntp = K.input({ value: (hi.ntp_servers || []).join(', ') });
+        grid.append(K.card('Réglages de la machine', K.form(
+          K.field('Nom d\'hôte', hn, 'minuscules, 15 caractères maximum ; à changer avant la jonction AD'),
+          K.row(K.field('Fuseau horaire', tz, 'ex. Europe/Paris'), K.field('Serveurs NTP', ntp, 'séparés par des virgules')),
+          h('div', { class: 'btn-row' }, K.btn('Enregistrer', async () => {
+            const b = { timezone: tz.value.trim(), ntp: K.lines(ntp.value) };
+            if (hn.value.trim() !== hi.hostname) b.hostname = hn.value.trim();
+            await K.put('/api/host', b); K.toast('Réglages enregistrés.', 'ok'); K.setup = null; K.refresh();
+          }, 'btn-primary', {}, 'save'))), null, 'sliders-horizontal'));
+      }
+
+      // ------------------------------------------------------------------ services
+      const want = {};
+      for (const s of st.services || []) want[s.name] = s.enabled;
+      const svcPill = (s) => s.active === 'active' ? K.pill('actif (' + s.sub + ')', 'ok') : s.active === 'failed' ? K.pill('en échec', 'danger') : K.pill(s.active + ' (' + s.sub + ')', 'off');
+      const SVC_ICON = { nfs: 'folder-tree', smb: 'folder-tree', iscsi: 'target', nvmet: 'zap', ssh: 'terminal', smartd: 'activity' };
+      const SVC_SEC = { nfs: 'shares', smb: 'shares', iscsi: 'block', nvmet: 'block', smartd: 'disks' };
+      el.append(h('div', { class: 'sep' }));
+      K.master(el, {
+        groups: [
+          { key: 'partage', title: 'Services de partage', icon: 'server-cog', items: svc.filter((s) => s.service), id: (s) => s.unit, cols: 3,
+            row: (s) => ({ icon: SVC_ICON[s.service] || 'server-cog', tone: SVC_SEC[s.service] || 'system', name: s.service.toUpperCase(), sub: s.unit,
+              cols: [['Au démarrage', s.enabled], ['Voulu', s.service in want ? (want[s.service] ? 'activé' : 'désactivé') : 'selon les partages'], ['Chargé', s.loaded]],
+              end: [svcPill(s)] }) },
+          { key: 'systeme', title: 'Services système', icon: 'settings', items: svc.filter((s) => !s.service), id: (s) => s.unit, cols: 2,
+            row: (s) => ({ icon: /kstore/.test(s.unit) ? 'package' : 'settings', tone: 'system', name: s.unit.replace(/\.service$/, ''), sub: s.unit,
+              cols: [['Au démarrage', s.enabled], ['Sous-état', s.sub]], end: [svcPill(s)] }) },
+        ],
+        detail: (s) => ({
+          icon: s.service ? (SVC_ICON[s.service] || 'server-cog') : 'settings', tone: s.service ? (SVC_SEC[s.service] || 'system') : 'system',
+          title: s.service ? s.service.toUpperCase() : s.unit, sub: s.unit, status: [svcPill(s)],
+          body: [K.dsection('État systemd', 'activity', K.kv([['Unité', h('span', { class: 'mono' }, s.unit)], ['Actif', s.active], ['Sous-état', s.sub],
+            ['Au démarrage', s.enabled], ['Chargé', s.loaded], s.service ? ['État voulu', s.service in want ? (want[s.service] ? 'activé' : 'désactivé') : 'selon les partages configurés'] : null])),
+          s.unit === 'kstore-agent.service' ? K.note('Le moteur kstore ne se redémarre pas depuis l\'interface (il porte les opérations en cours).') : null,
+          s.unit === 'kstore-api.service' ? K.note('Redémarrer l\'API recharge l\'interface après quelques secondes.') : null],
+          actions: admin ? [
+            s.service ? K.btn(want[s.service] === false ? 'Activer' : 'Désactiver', () => K.change((d) => {
+              const on = want[s.service] === false;
+              const i = d.services.findIndex((x) => x.name === s.service);
+              if (i >= 0) d.services[i].enabled = on; else d.services.push({ name: s.service, enabled: on });
+            }, { label: 'service ' + s.service + (want[s.service] === false ? ' activé' : ' désactivé'), icon: 'server-cog' }), want[s.service] === false ? 'btn-primary' : '', {}, want[s.service] === false ? 'play' : 'circle-pause') : null,
+            s.unit !== 'kstore-agent.service' ? K.btn('Redémarrer', async () => {
+              await K.post('/api/services/action', { unit: s.unit, action: 'restart' }); K.toast(s.unit + ' redémarré.', 'ok');
+              if (s.unit === 'kstore-api.service') setTimeout(() => location.reload(), 4000); else K.refresh();
+            }, '', {}, 'refresh-cw') : null] : null,
+        }),
+        filters: [{ key: 'actifs', label: 'Actifs', icon: 'circle-check', test: (s) => s.active === 'active' }, { key: 'arretes', label: 'Arrêtés ou en échec', icon: 'circle-pause', test: (s) => s.active !== 'active' }],
+      });
+
+      // ------------------------------------------------------------------ certificat
+      const tlsBody = h('div', { class: 'form' }, t.present ? K.kv([['Sujet', t.subject], ['Émetteur', t.issuer], ['Noms (SAN)', (t.san || []).join(', ')],
+        ['Valide du', K.date(t.not_before)], ['Valide jusqu\'au', K.date(t.not_after)], ['Autosigné', t.self_signed ? K.pill('autosigné', 'warn', false) : K.pill('signé par une autorité', 'ok', false)],
+        ['Empreinte SHA-256', h('span', { class: 'mono' }, t.sha256)]]) : K.note('Aucun certificat.', 'warn'));
+      if (admin) {
+        const cert = h('textarea', { class: 'input', rows: 7, spellcheck: 'false', 'aria-label': 'certificat PEM' });
+        const key = h('textarea', { class: 'input', rows: 7, spellcheck: 'false', 'aria-label': 'clé privée PEM' });
+        tlsBody.append(K.advanced('Remplacer le certificat',
+          K.field('Certificat (PEM, chaîne complète)', cert), K.field('Clé privée (PEM, non chiffrée)', key, 'Contrôles : correspondance clé/certificat, validité ; l\'API redémarre ensuite.'),
+          h('div', { class: 'btn-row' }, K.btn('Installer', async () => {
+            const r = await K.post('/api/tls', { cert: cert.value, key: key.value }); key.value = '';
+            K.toast(r.restart || 'Certificat installé.', 'ok'); setTimeout(() => location.reload(), 4000);
+          }, 'btn-primary', {}, 'upload'), K.btn('Régénérer un autosigné', async () => {
+            await K.post('/api/tls/selfsigned'); K.toast('Certificat autosigné régénéré ; l\'API redémarre.', 'ok'); setTimeout(() => location.reload(), 4000);
+          }, '', {}, 'refresh-cw'))));
+      }
+      el.append(h('div', { class: 'sep' }), K.card('Certificat HTTPS', tlsBody, null, 'lock-keyhole'));
+    }
+  };
+
+  /* ================================================================== Mises à jour */
+  function followSelfUpdate(prevVersion) {
+    const log = h('pre', { class: 'joblog' });
+    const status = h('div', { class: 'jobstatus' }, h('span', { class: 'spin' }), ' Mise à jour de kstore en cours (l\'interface redémarre)…');
+    let stop = false;
+    K.modal('Mise à jour de kstore', h('div', {}, status, log), [{ label: 'Fermer' }], { wide: true, sticky: true, icon: 'circle-arrow-up', tone: 'system', onClose: () => { stop = true; } });
+    async function tick() {
+      if (stop) return;
+      let s;
+      try { s = await K.api('GET', '/api/updates/kstore', undefined, { noAuthRedirect: true }); } catch (_) { setTimeout(tick, 2000); return; }
+      if (s.log) { log.textContent = s.log; log.scrollTop = log.scrollHeight; }
+      if (s.state === 'running') { setTimeout(tick, 2000); return; }
+      K.clear(status);
+      if (s.state === 'done') {
+        status.append(K.pill((s.result || 'kstore ' + s.installed + ' installé') + '. Rechargement de l\'interface dans 3 s.', 'ok'));
+        setTimeout(() => location.reload(), 3000);
+      } else if (s.state === 'rolled_back') {
+        status.append(K.pill((s.result || 'échec : version précédente rétablie') +
+          (s.healthy_after_rollback === false ? ' — ATTENTION : contrôle de santé en échec après retour arrière.' : ''), 'warn', 'rotate-ccw'));
+      } else status.append(K.pill('État : ' + (s.state || 'inconnu') + ' · version installée ' + (s.installed || prevVersion), 'danger'));
+    }
+    setTimeout(tick, 2000);
+  }
+
+  K.pages.updates = {
+    title: 'Mises à jour',
+    async render(el) {
+      const admin = K.can('admin');
+      const u = await K.get('/api/updates');
+      const apt = u.apt || {}, lc = u.last_check || {}, ks = u.kstore || {}, src = u.source || {};
+      const kc = lc.kstore || {};
+      const pk = apt.packages || [];
+      const sec = pk.filter((p) => p.security).length;
+      const avail = kc.ok && kc.available && kc.latest;
+      const cur = ks.installed || kc.current || '—';
+      el.append(K.pageHead('Mises à jour', 'Dernière vérification : ' + (lc.ts ? K.date(lc.ts) + ' (' + K.ago(lc.ts) + ')' : 'jamais') +
+        (src.auto_check ? ' · automatique toutes les ' + src.interval_h + ' h' : ' · vérification automatique désactivée'),
+      admin ? K.btn('Vérifier maintenant', async () => {
+        const r = await K.post('/api/updates/check');
+        await K.watchJob(r.job, 'Vérification des mises à jour', { icon: 'refresh-cw', onDone: () => K.loadUpdates() }); K.refresh();
+      }, 'btn-primary', {}, 'refresh-cw') : null,
+      { stats: [['package', cur, 'kstore installé'], ['cloud-download', kc.latest ? kc.latest.version : '—', 'dernière publiée'],
+        ['package-check', String(pk.length), 'paquets Debian'], ['shield-alert', String(sec), 'de sécurité'], apt.reboot_required ? ['power', 'requis', 'redémarrage'] : null] }));
+
+      // ------------------------------------------------------------------ kstore
+      const kBody = h('div', { class: 'form' },
+        h('div', { class: 'upd-hero' }, K.tile('package', 'system', 'otile-lg'),
+          h('div', { class: 'o-main' }, h('div', { class: 'upd-ver' }, 'kstore ', h('b', {}, cur), avail ? [K.icon('arrow-right'), h('b', {}, kc.latest.version)] : null),
+            h('div', { class: 'muted' }, kc.ok === false ? 'Vérification en échec : ' + kc.error : kc.latest ? 'Dernière publiée : ' + kc.latest.version + (kc.latest.released_at ? ' (' + K.date(kc.latest.released_at) + ')' : '') : 'Aucune version publiée connue')),
+          avail ? K.pill('nouvelle version disponible', 'info', 'rocket') : kc.ok ? K.pill('à jour', 'ok') : kc.ok === false ? K.pill('vérification en échec', 'warn') : null),
+        avail ? h('div', {}, h('div', { class: 'label-upper' }, 'Notes de version ' + kc.latest.version), h('pre', { class: 'pre' }, kc.latest.notes || '(aucune note)')) : null,
+        avail && admin ? h('div', { class: 'inline' }, K.btn(['Mettre à jour ', h('span', { class: 'nocase' }, 'kstore ' + cur + ' → ' + kc.latest.version)], async () => {
+          const r = await K.post('/api/updates/kstore');
+          const j = await K.watchJob(r.job, 'Téléchargement et lancement de la mise à jour', { tolerateDown: true, icon: 'cloud-download' });
+          if (j && j.state === 'done') followSelfUpdate(ks.installed);
+        }, 'btn-primary btn-big', {}, 'circle-arrow-up'), h('span', { class: 'muted' }, 'Empreinte SHA-256 vérifiée ; retour automatique à la version précédente si le contrôle de santé échoue.')) : null,
+        ks.state === 'running' ? K.btn('Suivre la mise à jour en cours', () => followSelfUpdate(ks.installed), '', {}, 'activity') : null,
+        K.kv([['Source', h('span', { class: 'mono' }, src.source === 'github' ? 'GitHub · ' + (src.github_repo || 'gregoryrochevirt/kstore') : src.source === 'http' ? 'HTTP · ' + src.http_url : 'GitLab · ' + src.gitlab_url + ' · ' + src.project)],
+          ['Paquets conservés (retour arrière)', (ks.kept || []).join(', ')],
+          ks.state ? ['Dernière mise à jour', h('span', {}, K.pill(({ done: 'réussie', rolled_back: 'échec, retour arrière', running: 'en cours' }[ks.state] || ks.state),
+            ks.state === 'done' ? 'ok' : ks.state === 'running' ? 'info' : 'warn', false), ' ', (ks.from || '?') + ' → ' + (ks.to || '?') + (ks.ended ? ' · ' + K.date(ks.ended) : ''))] : null]));
+      if (admin) {
+        const fichier = h('input', { type: 'file', accept: '.deb', class: 'input', 'aria-label': 'paquet kstore .deb' });
+        kBody.append(K.advanced('Installer un paquet envoyé depuis ce poste',
+          h('div', { class: 'inline' }, fichier, K.btn('Envoyer et mettre à jour', async () => {
+            const f = fichier.files[0];
+            if (!f) { K.toast('Choisir un fichier kstore_X.Y.Z_all.deb.', 'error'); return; }
+            const fd = new FormData(); fd.append('file', f, f.name);
+            const r = await fetch('/api/updates/kstore/upload', { method: 'POST', credentials: 'same-origin', body: fd,
+              headers: { 'X-CSRF-Token': (K.me && K.me.csrf) || '', Accept: 'application/json' } });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) { K.err({ detail: d.detail || ('HTTP ' + r.status) }); return; }
+            const j = await K.watchJob(d.job, 'Mise à jour vers kstore ' + d.version, { tolerateDown: true, icon: 'upload' });
+            if (j && j.state === 'done') followSelfUpdate(ks.installed);
+          }, 'btn-primary', {}, 'upload')),
+          h('div', { class: 'muted' }, 'Nom, paquet et version contrôlés ; version supérieure à l\'installée exigée ; même retour arrière automatique.')));
+      }
+      el.append(K.card('kstore', kBody, null, 'package'));
+
+      // ------------------------------------------------------------------ apt
+      const sel = new Set();
+      const rows = pk.map((p) => {
+        let c = null;
+        if (admin && !p.held) { c = h('input', { type: 'checkbox', class: 'pkg-check', checked: true, value: p.name, 'aria-label': 'mettre à jour ' + p.name }); sel.add(p.name);
+          c.addEventListener('change', () => { c.checked ? sel.add(p.name) : sel.delete(p.name); }); }
+        return Object.assign({ _c: c }, p);
+      });
+      const tbl = K.table([
+        { label: '', render: (p) => p._c },
+        { label: 'Paquet', render: (p) => h('span', { class: 'inline' }, K.icon(p.security ? 'shield-alert' : 'package', 'ico-sm'), h('b', {}, p.name)) },
+        { label: 'Installé', key: 'installed', cls: 'mono' }, { label: 'Disponible', key: 'candidate', cls: 'mono' },
+        { label: 'Type', render: (p) => [p.security ? K.pill('sécurité', 'warn', 'shield-alert') : K.pill('normal', 'off', false), p.held ? K.pill('bloqué', 'info', 'lock') : null] },
+        { label: '', cls: 'actions', render: (p) => h('span', { class: 'btn-row' },
+          K.btn('Changelog', async () => { const r = await K.get('/api/updates/changelog?package=' + encodeURIComponent(p.name));
+            K.modal('Changelog · ' + p.name, h('pre', { class: 'pre' }, r.text), [{ label: 'Fermer' }], { wide: true, icon: 'file-text', tone: 'system' }); }, 'btn-sm', {}, 'file-text'),
+          admin ? K.btn(p.held ? 'Débloquer' : 'Bloquer', async () => { await K.post('/api/updates/hold', { package: p.name, hold: !p.held }); K.refresh(); }, 'btn-sm btn-ghost', {}, p.held ? 'lock-keyhole' : 'lock') : null) }],
+      rows, { compact: true });
+      const aptBody = h('div', { class: 'form' },
+        K.kv([['Système', (apt.os && apt.os.name) + ' · noyau ' + (apt.os && apt.os.kernel)], ['Index apt', apt.last_refresh ? K.date(apt.last_refresh) : '—'],
+          ['Bloqués', (apt.holds || []).join(', ') || 'aucun']]),
+        apt.reboot_required ? K.note('Redémarrage requis' + ((apt.reboot_pkgs || []).length ? ' (' + apt.reboot_pkgs.join(', ') + ')' : '') + '.', 'warn') : null,
+        pk.length ? tbl : K.empty('package-check', 'Paquets Debian à jour', 'Aucune mise à jour de paquet disponible à la dernière vérification.', null, true),
+        admin && pk.length ? h('div', { class: 'inline' }, K.btn('Mettre à jour les paquets cochés', async () => {
+          const all = pk.filter((p) => !p.held).map((p) => p.name);
+          const packages = sel.size === all.length ? [] : [...sel];
+          if (!sel.size) { K.toast('Aucun paquet sélectionné.', 'error'); return; }
+          const r = await K.post('/api/updates/apply', { packages });
+          const j = await K.watchJob(r.job, 'Mise à jour des paquets', { icon: 'package', onDone: (job, extra) => {
+            const res = job.result || {};
+            if (res.reboot_required) extra.append(K.note('Redémarrage requis pour terminer la mise à jour.', 'warn'), K.btn('Redémarrer maintenant…', () => rebootDialog(), 'btn-danger', {}, 'power'));
+          } });
+          K.loadUpdates(); if (j) K.refresh();
+        }, 'btn-primary btn-big', {}, 'download'), h('span', { class: 'muted' }, 'Tous cochés par défaut ; journal apt en direct.')) : null,
+        apt.reboot_required && admin ? h('div', {}, K.btn('Redémarrer…', () => rebootDialog(), 'btn-danger', {}, 'power')) : null);
+      el.append(K.card('Paquets Debian', aptBody, null, 'package-check'));
+
+      // ------------------------------------------------------------------ source
+      if (admin) {
+        const url = K.input({ value: src.gitlab_url || '' }), proj = K.input({ value: src.project || '' });
+        const repo = K.input({ value: src.github_repo || 'gregoryrochevirt/kstore', spellcheck: 'false' });
+        const hurl = K.input({ value: src.http_url || '' });
+        const iv = K.input({ type: 'number', min: 1, max: 168, value: src.interval_h });
+        const auto = K.check('Vérification automatique', src.auto_check, {}, 'indicateur seulement : rien n\'est installé sans clic');
+        const tok = K.input({ type: 'password', autocomplete: 'off' });
+        const clr = K.check('Supprimer le jeton enregistré', false);
+        const ghBox = K.field('Dépôt GitHub', repo, 'propriétaire/dépôt ; releases publiques, aucun jeton');
+        const gitBox = h('div', { class: 'form' }, K.row(K.field('URL GitLab', url), K.field('Projet', proj, 'ex. groupe/kstore')),
+          K.row(K.field('Jeton d\'accès en lecture (facultatif)', tok, 'vide = inchangé ; stocké hors base, jamais réaffiché'), h('div', { class: 'field' }, clr.el)));
+        const httpBox = K.field('URL HTTP', hurl, 'dossier servant kstore-latest.json et le .deb (sortie de build-deb.sh) ; ex. http://depot.exemple.lan:8099');
+        const typ = K.choices([{ value: 'github', icon: 'globe', tone: 'system', title: 'Releases GitHub', text: 'Versions publiques du projet, sans jeton.' },
+          { value: 'gitlab', icon: 'git-branch', tone: 'system', title: 'Releases GitLab', text: 'Paquets publiés par la CI du projet.' },
+          { value: 'http', icon: 'globe', tone: 'system', title: 'Serveur HTTP', text: 'N\'importe quel serveur web qui sert kstore-latest.json.' }], src.source || 'github', () => sync());
+        const sync = () => { ghBox.hidden = typ.val() !== 'github'; gitBox.hidden = typ.val() !== 'gitlab'; httpBox.hidden = typ.val() !== 'http'; };
+        sync();
+        el.append(K.card('Source des mises à jour kstore', h('div', { class: 'form' },
+          K.advanced('Modifier la source', K.field('Type de source', typ), ghBox, httpBox, gitBox, K.row(K.field('Intervalle de vérification (h)', iv), h('div', { class: 'field' }, auto.el)),
+            h('div', { class: 'btn-row' }, K.btn('Enregistrer', async () => {
+              await K.put('/api/updates/source', { source: typ.val(), github_repo: repo.value.trim(), http_url: hurl.value.trim(), gitlab_url: url.value.trim(), project: proj.value.trim(), interval_h: +iv.value, auto_check: auto.input.checked,
+                token: tok.value || undefined, token_clear: clr.input.checked });
+              K.toast('Source enregistrée.', 'ok'); K.refresh();
+            }, 'btn-primary', {}, 'save')))), null, 'cloud-download'));
+      }
+    }
+  };
+
+  /* ================================================================== Accès & sécurité */
+  K.pages.access = {
+    title: 'Accès & sécurité',
+    async render(el) {
+      const [a, ssh] = await Promise.all([K.get('/api/access'), K.get('/api/access/ssh').catch(() => null)]);
+      const c = a.oidc || {}, roles = c.roles || {};
+      el.append(K.pageHead('Accès & sécurité', 'Keycloak OIDC, compte local de secours, jetons d\'API',
+        K.can('admin') ? [K.btn('Nouveau jeton', () => newToken(), 'btn-primary', {}, 'plus')] : null,
+        { stats: [['key-round', c.enabled ? 'activé' : 'désactivé', 'Keycloak'], ['shield-check', String((a.local_admins || []).length), 'compte de secours'],
+          ['fingerprint', String((a.tokens || []).length), 'jetons d\'API']] }));
+      const en = K.check('Connexion Keycloak activée', c.enabled);
+      const iss = K.input({ value: c.issuer || '' }), cid = K.input({ value: c.client_id || '' });
+      const sec = K.input({ type: 'password', autocomplete: 'off' });
+      const claim = K.input({ value: c.groups_claim || 'groups' });
+      const pub = K.input({ value: c.public_url || '' });
+      const ra = K.input({ value: (roles.admin || []).join(', ') }), ro = K.input({ value: (roles.operator || []).join(', ') }), rr = K.input({ value: (roles.reader || []).join(', ') });
+      el.append(K.card('Keycloak (OIDC)', K.form(
+        h('div', { class: 'inline' }, en.el, c.enabled ? K.pill('activé', 'ok') : K.pill('désactivé', 'off'), a.secret_set ? K.pill('secret enregistré', 'ok', 'key-round') : K.pill('secret absent', 'warn', 'key-round')),
+        K.row(K.field('Issuer', iss, 'ex. https://sso.exemple.lan/realms/exemple'), K.field('Client', cid)),
+        K.field('Secret du client', sec, a.secret_set ? 'enregistré — vide = inchangé' : 'non enregistré'),
+        h('div', { class: 'label-upper' }, 'Rôles donnés par les groupes (séparés par des virgules)'),
+        K.row(K.field('Administrateur', ra), K.field('Opérateur', ro, 'partages, quotas et snapshots'), K.field('Lecture', rr, 'consultation seule')),
+        K.advanced('Options avancées', K.row(K.field('Claim des groupes', claim), K.field('URL publique (facultatif)', pub, 'si l\'interface est publiée derrière un proxy')),
+          K.field('URI de redirection à déclarer dans Keycloak', h('code', { class: 'mono' }, a.redirect_uri))),
+        K.note('Le compte local de secours reste toujours disponible, même si Keycloak est injoignable.'),
+        h('div', { class: 'btn-row' }, K.btn('Tester la découverte', async () => { const r = await K.post('/api/access/oidc/test'); K.toast('OK : ' + r.issuer, 'ok'); }, '', {}, 'search'),
+          K.btn('Enregistrer', async () => {
+            await K.put('/api/access/oidc', { enabled: en.input.checked, issuer: iss.value.trim(), client_id: cid.value.trim(), client_secret: sec.value || undefined,
+              groups_claim: claim.value.trim(), public_url: pub.value.trim(), roles: { admin: K.lines(ra.value), operator: K.lines(ro.value), reader: K.lines(rr.value) } });
+            K.toast('Configuration Keycloak enregistrée.', 'ok'); K.setup = null; K.refresh();
+          }, 'btn-primary', {}, 'save'))), null, 'key-round'));
+
+      const grid = h('div', { class: 'grid' });
+      el.append(grid);
+      grid.append(K.card('Compte local de secours', h('div', { class: 'form' },
+        (a.local_admins || []).map((x) => K.rel('shield-check', h('b', {}, x.username), 'créé le ' + K.date(x.created) + ' · dernière connexion ' + (x.last_login ? K.date(x.last_login) : 'jamais'))),
+        K.note(h('span', {}, 'Mot de passe + TOTP. En cas de perte : ', h('code', {}, 'sudo kstore-ctl reset-admin'), ' sur la console, puis nouvel enrôlement.'))), null, 'shield-check'));
+
+      const newToken = () => {
+        const name = K.input({}), role = K.select([['reader', 'lecture'], ['operator', 'opérateur'], ['admin', 'administrateur']], 'reader');
+        const days = K.input({ type: 'number', min: 1, max: 730, value: 90 });
+        K.modal('Nouveau jeton d\'API', K.form(K.field('Nom', name, 'minuscules, ex. supervision'), K.row(K.field('Rôle', role), K.field('Validité (jours)', days, '1 à 730'))),
+          [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Créer', kind: 'btn-primary', icon: 'plus', action: async () => {
+            const r = await K.post('/api/access/tokens', { name: name.value.trim(), role: role.value, days: +days.value });
+            K.modal('Jeton créé', h('div', {}, K.note('Copier ce jeton maintenant : il ne sera plus affiché. En-tête : Authorization: Bearer <jeton>.', 'warn'),
+              h('pre', { class: 'pre' }, r.token)), [{ label: 'Fermer', action: () => K.refresh() }], { icon: 'fingerprint', tone: 'system', sticky: true });
+          } }], { icon: 'fingerprint', tone: 'system' });
+      };
+      grid.append(K.card('Jetons d\'API', (a.tokens || []).length ? K.table([
+        { label: 'Nom', render: (x) => h('span', { class: 'inline' }, K.icon('fingerprint', 'ico-sm'), h('b', {}, x.name)) }, { label: 'Rôle', render: (x) => K.pill(x.role, 'acc', false) },
+        { label: 'Expire', render: (x) => K.date(x.expires) }, { label: 'Dernier usage', render: (x) => x.last_used ? K.ago(x.last_used) : 'jamais' }, { label: 'Par', key: 'actor' },
+        { label: '', cls: 'actions', render: (x) => K.btn('Révoquer', async () => { await K.del('/api/access/tokens/' + encodeURIComponent(x.id)); K.refresh(); }, 'btn-sm btn-danger', {}, 'trash-2') }],
+      a.tokens, { compact: true }) : K.empty('fingerprint', 'Aucun jeton d\'API', 'Un jeton permet à un script ou à un outil de supervision d\'appeler l\'API avec un rôle limité.',
+        K.btn('Nouveau jeton', newToken, 'btn-primary', {}, 'plus'), true),
+      null, 'fingerprint'));   // création par le bouton du haut (2026-12-20)
+
+      // accès SSH de maintenance : compte console kstore-ops (verrouillé et sans clé sur une OVA, une ISO générique
+      // ou une image Pi), ouvert ici pour un diagnostic root puis refermé
+      if (ssh) {
+        const host = (K.host && K.host.hostname) || (K.setup && K.setup.hostname) || '';
+        const keys = h('textarea', { class: 'input mono', rows: 3, spellcheck: 'false', 'aria-label': 'clés publiques SSH', placeholder: 'ssh-ed25519 AAAA… commentaire' });
+        const pw = K.input({ type: 'password', autocomplete: 'new-password' });
+        const ouvert = ssh.keys.length > 0;
+        const envoyer = (enabled) => K.confirmDanger(enabled ? 'Ouvrir l\'accès SSH de maintenance' : 'Fermer l\'accès SSH de maintenance',
+          enabled ? 'Le compte ' + ssh.user + ' (sudo) sera joignable en SSH avec ces clés. À refermer après le diagnostic.'
+            : 'Les clés de ' + ssh.user + ' sont retirées et son mot de passe verrouillé.', host, async (c, totp) => {
+            await K.put('/api/access/ssh', { enabled, keys: keys.value.split('\n').map((x) => x.trim()).filter(Boolean),
+              password: pw.value || undefined, confirm: c, totp });
+            K.toast(enabled ? 'Accès SSH de maintenance ouvert.' : 'Accès SSH de maintenance fermé.', enabled ? 'warn' : 'ok'); K.refresh();
+          });
+        el.append(K.card('Accès SSH de maintenance', K.form(
+          h('div', { class: 'inline' }, ouvert ? K.pill('ouvert', 'warn', 'lock-keyhole') : K.pill('fermé', 'ok', 'lock'),
+            K.pill('mot de passe sudo ' + (ssh.password ? 'défini' : 'verrouillé'), ssh.password ? 'warn' : 'off', 'key-round'),
+            K.pill('service SSH ' + (ssh.ssh_active ? 'actif' : 'arrêté'), ssh.ssh_active ? 'ok' : 'off', 'server-cog')),
+          ssh.keys.length ? K.table([{ label: 'Type', key: 'type' }, { label: 'Empreinte', render: (x) => h('code', { class: 'mono' }, x.fingerprint) }, { label: 'Commentaire', key: 'comment' }], ssh.keys, { compact: true }) : null,
+          K.field('Clés publiques (une par ligne)', keys, ouvert ? 'remplacent les clés actuelles' : 'compte ' + ssh.user + ', membre de sudo'),
+          K.field('Mot de passe sudo (facultatif)', pw, '12 caractères minimum ; vide = inchangé'),
+          K.note('Diagnostic root uniquement : l\'administration normale passe par cette interface. Confirmation par le nom de la machine et le code TOTP.'),
+          h('div', { class: 'btn-row' }, ouvert ? K.btn('Fermer l\'accès', () => envoyer(false), 'btn-danger', {}, 'lock') : null,
+            K.btn(ouvert ? 'Remplacer les clés' : 'Ouvrir l\'accès', () => envoyer(true), 'btn-primary', {}, 'terminal'))), null, 'terminal'));
+      }
+    }
+  };
+
+  /* ================================================================== Configuration */
+  K.pages.config = {
+    title: 'Configuration',
+    async render(el) {
+      const revs = await K.get('/api/revisions');
+      const ok = revs.filter((r) => r.status === 'applied').length;
+      el.append(K.pageHead('Configuration', 'Sauvegarde chiffrée de la configuration et historique des révisions', null,
+        { stats: [['git-branch', String(revs.length), 'révisions'], ['circle-check', String(ok), 'appliquées'], revs[0] ? ['clock', K.ago(revs[0].ts), 'dernière'] : null] }));
+
+      const pass = K.input({ type: 'password', autocomplete: 'new-password' });
+      const file = h('input', { type: 'file', accept: 'application/json,.json', class: 'input', 'aria-label': 'fichier de configuration' });
+      const ipass = K.input({ type: 'password', autocomplete: 'off' });
+      el.append(h('div', { class: 'grid' },
+        K.card('Exporter la configuration', K.form(
+          K.note('Fichier JSON : état désiré, réglages (Keycloak, mises à jour) et secrets (CHAP, secret OIDC) chiffrés avec la phrase de passe.'),
+          K.field('Phrase de passe', pass, '12 caractères minimum ; indispensable pour réimporter'),
+          h('div', { class: 'btn-row' }, K.btn('Exporter', async () => {
+            const doc = await K.post('/api/config/export', { passphrase: pass.value });
+            const blob = new Blob([JSON.stringify(doc, null, 1)], { type: 'application/json' });
+            const a = h('a', { href: URL.createObjectURL(blob), download: 'kstore-config-' + ((K.setup && K.setup.hostname) || 'kstore') + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.json' });
+            document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+            pass.value = ''; K.toast('Configuration exportée.', 'ok');
+          }, 'btn-primary', {}, 'file-down'))), null, 'file-down'),
+        K.card('Importer une configuration', K.form(
+          K.note('Les réglages et secrets sont restaurés ; l\'état désiré importé est présenté sous forme de plan avant toute application.', 'warn'),
+          K.field('Fichier', file), K.field('Phrase de passe', ipass),
+          h('div', { class: 'btn-row' }, K.btn('Importer et voir le plan', async () => {
+            if (!file.files.length) { K.toast('Choisir un fichier.', 'error'); return; }
+            let doc;
+            try { doc = JSON.parse(await file.files[0].text()); } catch (e) { K.toast('Fichier JSON illisible : ' + e.message, 'error'); return; }
+            const r = await K.post('/api/config/import', { document: doc, passphrase: ipass.value });
+            ipass.value = '';
+            await K.showPlan(r.desired, {}, r.plan, { reason: 'import de configuration' });
+          }, 'btn-primary', {}, 'file-up'))), null, 'file-up')));
+
+      el.append(h('div', { class: 'sep' }));
+      const detailCache = {};
+      K.master(el, {
+        groups: [{ key: 'rev', title: 'Révisions de la configuration', icon: 'git-branch', items: revs, id: (r) => r.id, cols: 2,
+          row: (r) => ({ icon: r.status === 'applied' ? 'git-branch' : 'rotate-ccw', tone: r.status === 'applied' ? 'volumes' : 'block', name: 'Révision ' + r.id, sub: r.reason || '—',
+            cols: [['Date', K.ago(r.ts)], ['Acteur', r.actor]], end: [resPill(r.status)] }),
+          empty: K.empty('git-branch', 'Aucune révision', 'Chaque application d\'un plan crée une révision.', null, true) }],
+        detail: (r) => {
+          const res = h('div', {}, K.loading());
+          const load = detailCache[r.id] || (detailCache[r.id] = K.get('/api/revisions/' + r.id));
+          load.then((d) => K.clear(res).append(
+            K.dsection('Résultat', 'list-checks', h('pre', { class: 'pre' }, JSON.stringify(d.result, null, 1))),
+            K.dsection('État désiré', 'file-json', K.advanced('Afficher le JSON', h('pre', { class: 'pre' }, JSON.stringify(d.desired, null, 1)))))).catch((e) => K.clear(res).append(K.note(e.detail || e.message, 'danger')));
+          return {
+            icon: 'git-branch', tone: 'system', title: 'Révision ' + r.id, sub: K.date(r.ts) + ' · ' + r.actor, status: [resPill(r.status)],
+            body: [K.dsection('Révision', 'info', K.kv([['Date', K.date(r.ts)], ['Acteur', r.actor], ['Motif', r.reason], ['Résultat', r.status]])), res],
+            actions: K.can('admin') && r.status === 'applied' ? [K.btn('Revenir à cette révision', async () => {
+              const d = await load;
+              await K.planApply(d.desired, {}, { reason: 'retour à la révision ' + r.id });
+            }, 'btn-primary', {}, 'rotate-ccw')] : null,
+          };
+        },
+        filters: [{ key: 'ok', label: 'Appliquées', icon: 'circle-check', test: (r) => r.status === 'applied' }, { key: 'ko', label: 'Défaites ou en échec', icon: 'rotate-ccw', test: (r) => r.status !== 'applied' }],
+      });
+    }
+  };
+
+  /* ================================================================== Journaux : paquet de support, syslog distant */
+  K.pages.logs = {
+    title: 'Journaux',
+    async render(el) {
+      const [desired, obs, ha] = await Promise.all([K.desired(), K.get('/api/syslog').catch(() => ({})),
+        K.get('/api/ha').catch(() => null)]);
+      const cl = ha && ha.agent && ha.agent.enabled ? ha.agent : null;
+      const sl = desired.syslog;
+      el.append(K.pageHead('Journaux', 'Paquet de logs pour le support et envoi vers un serveur syslog', null,
+        { stats: [['arrow-up-right', sl ? sl.host + ':' + sl.port : 'aucun', 'serveur syslog'], ['activity', obs.active ? 'actif' : 'arrêté', 'rsyslog']] }));
+
+      // ---- paquet de support
+      const pair = cl ? K.check('Inclure le paquet du partenaire (' + (cl.peer || 'autre nœud') + ')', true) : null;
+      const pairBox = pair ? pair.input : null;
+      const dl = K.btn('Télécharger le paquet de logs', async () => {
+        K.toast('Préparation du paquet (jusqu\'à une minute)…', 'info', 60000);
+        const r = await fetch('/api/support/bundle', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': (K.me && K.me.csrf) || '' },
+          body: JSON.stringify({ pair: !!(pairBox && pairBox.checked) }) });
+        if (!r.ok) { let d = 'HTTP ' + r.status; try { d = (await r.json()).detail || d; } catch (_) { /* */ } K.toast(d, 'error', 9000); return; }
+        const cd = r.headers.get('content-disposition') || '';
+        const m = cd.match(/filename="?([^";]+)"?/);
+        const a = h('a', { href: URL.createObjectURL(await r.blob()), download: m ? m[1] : 'kstore-support.tar.gz' });
+        document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+        K.toast('Paquet de logs téléchargé.', 'ok');
+      }, 'btn-primary', {}, 'download');
+      const grid = h('div', { class: 'grid' });
+      grid.append(K.card('Paquet de logs pour le support', K.form(
+        K.note('Archive .tar.gz : journaux des 7 derniers jours (services kstore, stockage, partages, HA, noyau), état des disques, du réseau, de la réplication et des partages, versions des paquets, journal d\'audit. Mots de passe, jetons, clés et secrets sont masqués.'),
+        pair ? pair.el : null, h('div', { class: 'btn-row' }, dl)), null, 'file-down'));
+
+      // ---- syslog distant
+      const host = K.input({ value: sl ? sl.host : '', placeholder: 'syslog.exemple.lan ou 10.0.0.10', 'aria-label': 'serveur syslog' });
+      const port = K.input({ type: 'number', min: 1, max: 65535, value: sl ? sl.port : 514, 'aria-label': 'port' });
+      const proto = K.select([['udp', 'UDP'], ['tcp', 'TCP'], ['tls', 'TCP + TLS']], sl ? sl.protocol : 'udp');
+      const sev = K.select([['emerg', 'Urgence'], ['alert', 'Alerte'], ['crit', 'Critique'], ['err', 'Erreur'], ['warning', 'Avertissement'],
+        ['notice', 'Notice'], ['info', 'Information'], ['debug', 'Débogage']], sl ? sl.severity : 'info');
+      const ca = h('textarea', { class: 'input', rows: 4, spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----', 'aria-label': 'autorité de certification' }, sl && sl.ca ? sl.ca : '');
+      const caField = K.field('Autorité de certification du serveur (facultatif)', ca, 'Vide : chiffré sans vérifier le serveur. Rempli : le nom du serveur doit figurer dans son certificat.');
+      const majCa = () => { caField.style.display = proto.value === 'tls' ? '' : 'none'; };
+      proto.addEventListener('change', majCa); majCa();
+      const parDefaut = { udp: 514, tcp: 514, tls: 6514 };
+      proto.addEventListener('change', () => { if (['514', '6514'].includes(port.value)) port.value = parDefaut[proto.value]; });
+      const btns = h('div', { class: 'btn-row' });
+      if (K.can('admin')) {
+        btns.append(K.btn('Enregistrer', () => K.change((d) => {
+          const v = { host: host.value.trim(), port: parseInt(port.value, 10) || 514, protocol: proto.value, severity: sev.value,
+            ca: proto.value === 'tls' && ca.value.trim() ? ca.value.trim() : null };
+          if (!v.host) { K.toast('Indiquer le serveur syslog.', 'error'); return false; }
+          d.syslog = v;
+        }, { label: 'serveur syslog ' + host.value.trim(), icon: 'arrow-up-right' }), 'btn-primary', {}, 'check'));
+        if (sl) btns.append(K.btn('Arrêter l\'envoi', () => K.change((d) => { d.syslog = null; }, { label: 'arrêt de l\'envoi syslog', icon: 'arrow-up-right' }), '', {}, 'x'));
+        if (sl) btns.append(K.btn('Envoyer un message de test', async () => {
+          const r = await K.post('/api/syslog/test');
+          K.toast('Message de test envoyé à ' + r.cible + ' (' + r.protocole + ') : « ' + r.message + ' »', 'ok', 9000);
+        }, '', {}, 'arrow-up-right'));
+      }
+      grid.append(K.card('Serveur syslog distant', K.form(
+        K.note('Les journaux de cette machine sont envoyés au serveur à partir de la sévérité choisie. Si le serveur est injoignable, ils sont gardés sur disque (512 Mio au plus) et envoyés à son retour.' + (cl ? ' En haute disponibilité, le réglage s\'applique aux deux nœuds.' : '')),
+        K.row(K.field('Serveur', host), K.field('Port', port)),
+        K.row(K.field('Protocole', proto), K.field('Sévérité minimale', sev)),
+        caField,
+        sl ? K.kv([['État', obs.active ? h('span', {}, K.dot('ok'), ' rsyslog actif') : h('span', {}, K.dot('ko'), ' rsyslog arrêté')]]) : null,
+        btns), null, 'arrow-up-right'));
+      el.append(grid);
+    }
+  };
+
+  /* ================================================================== Journal d'audit */
+  K.pages.audit = {
+    title: 'Journal d\'audit',
+    async render(el, q) {
+      const before = q.get('before');
+      const rows = await K.get('/api/audit?limit=200' + (before ? '&before=' + encodeURIComponent(before) : ''));
+      const verif = h('span', { class: 'verif' });
+      const echecs = rows.filter((r) => resKind(r.result) !== 'ok').length;
+      el.append(K.pageHead('Journal d\'audit', 'Chaîné en SHA-256, en ajout seul, également envoyé à syslog' + (before ? ' · événements antérieurs au n° ' + before : ''),
+        K.btn('Vérifier la chaîne', async () => {
+          const r = await K.get('/api/audit/verify');
+          K.clear(verif).append(r.ok ? K.pill(r.checked + ' événements vérifiés, chaîne intacte', 'ok', 'shield-check') : K.pill('chaîne rompue à l\'événement ' + r.broken_at, 'danger', 'shield-alert'));
+        }, '', {}, 'shield-check'),
+        { stats: [['scroll-text', String(rows.length), 'événements affichés'], ['triangle-alert', String(echecs), 'non réussis'], rows[0] ? ['clock', K.ago(rows[0].ts), 'dernier'] : null] }));
+      el.append(h('div', { class: 'inline' }, verif));
+      K.master(el, {
+        groups: [{ key: 'ev', title: 'Événements', icon: 'scroll-text', items: rows, id: (r) => r.id, cols: 3,
+          row: (r) => ({ icon: OP_ICON(r.op || ''), tone: OP_SEC(r.op || ''), name: r.op, sub: (r.object || '—'),
+            cols: [['Heure', K.ago(r.ts)], ['Acteur', r.actor], ['IP', r.source_ip]], end: [resPill(r.result)] }),
+          empty: K.empty('scroll-text', 'Aucun événement', '', null, true) }],
+        detail: (r) => {
+          let t = r.detail;
+          try { t = JSON.stringify(JSON.parse(r.detail), null, 1); } catch (_) { /* texte brut */ }
+          return {
+            icon: OP_ICON(r.op || ''), tone: OP_SEC(r.op || ''), title: r.op, sub: 'Événement n° ' + r.id, status: [resPill(r.result)],
+            body: [K.dsection('Événement', 'info', K.kv([['Numéro', String(r.id)], ['Heure', K.date(r.ts)], ['Acteur', r.actor], ['Adresse IP', h('span', { class: 'mono' }, r.source_ip || '—')],
+              ['Opération', h('span', { class: 'mono' }, r.op)], ['Objet', r.object], ['Résultat', r.result]])),
+            r.detail ? K.dsection('Détail', 'file-text', h('pre', { class: 'pre' }, t)) : null],
+          };
+        },
+        filters: [{ key: 'ok', label: 'Réussis', icon: 'circle-check', test: (r) => resKind(r.result) === 'ok' }, { key: 'ko', label: 'Échecs et retours arrière', icon: 'triangle-alert', test: (r) => resKind(r.result) !== 'ok' },
+          { key: 'apply', label: 'Changements', icon: 'play', test: (r) => /^apply/.test(r.op || '') }, { key: 'login', label: 'Connexions', icon: 'log-in', test: (r) => /^login|^logout/.test(r.op || '') }],
+      });
+      el.append(h('div', { class: 'btn-row' },
+        before ? h('a', { class: 'btn', href: '#/audit' }, K.icon('chevron-left'), 'Événements les plus récents') : null,
+        rows.length === 200 ? h('a', { class: 'btn', href: '#/audit?before=' + rows[rows.length - 1].id }, 'Événements plus anciens', K.icon('chevron-right')) : null));
+    }
+  };
+})();

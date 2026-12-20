@@ -1,0 +1,271 @@
+"""kstore-ctl : outil console root (premier démarrage, minuteries de snapshots, mise à jour de kstore, secours).
+
+  kstore-ctl firstboot                 secrets, certificat autosigné, code d'enrôlement affiché en console
+  kstore-ctl enroll-code               (ré)affiche / régénère le code d'enrôlement si aucun admin local n'existe
+  kstore-ctl reset-admin               supprime le compte admin local de secours (un nouvel enrôlement est proposé)
+  kstore-ctl snapshot-run <politique>  appelé par les minuteries kstore-snap-<politique>.timer
+  kstore-ctl nvmet-restore             rejoue /etc/kstore/nvmet.json au démarrage
+  kstore-ctl self-update <deb> <deb précédent>   installe, contrôle, et revient à la version précédente si échec
+  kstore-ctl seal [--poweroff]         prépare un modèle (OVA) : retire secrets, certificat, base, état du moteur,
+                                       clés SSH d'hôte et de connexion, identifiant machine ; tout est régénéré au
+                                       premier démarrage de chaque copie (nouveau code d'enrôlement)
+  kstore-ctl call <op> [json]          appel direct du moteur (diagnostic)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import socket
+import sqlite3
+import ssl
+import subprocess
+import sys
+import time
+import urllib.request
+
+SOCK = '/run/kstore/agent.sock'
+VAR = '/var/lib/kstore'
+DB = f'{VAR}/kstore.db'
+ENROLL = f'{VAR}/secrets/enroll-code'
+
+
+def call(op: str, args: dict | None = None, actor: str = 'kstore-ctl', timeout: int = 3600):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    for _ in range(60):
+        try:
+            s.connect(SOCK)
+            break
+        except (FileNotFoundError, ConnectionRefusedError):
+            time.sleep(1)
+    else:
+        raise SystemExit(f'moteur injoignable ({SOCK})')
+    s.sendall((json.dumps({'op': op, 'args': args or {}, 'actor': actor}) + '\n').encode())
+    f = s.makefile('rb')
+    for line in f:
+        m = json.loads(line)
+        if 'log' in m:
+            print(m['log'], flush=True)
+            continue
+        s.close()
+        if not m['ok']:
+            raise SystemExit(f'erreur ({m.get("kind")}) : {m["error"]}')
+        return m['result']
+    raise SystemExit('réponse du moteur interrompue')
+
+
+def _kstore_ids():
+    import pwd
+    p = pwd.getpwnam('kstore')
+    return p.pw_uid, p.pw_gid
+
+
+def _write_secret(path, data: str):
+    uid, gid = _kstore_ids()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    os.chown(os.path.dirname(path), uid, gid)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, data.encode())
+    os.close(fd)
+    os.chown(path, uid, gid)
+
+
+def _admin_exists() -> bool:
+    if not os.path.exists(DB):
+        return False
+    c = sqlite3.connect(DB)
+    try:
+        return bool(c.execute("SELECT 1 FROM local_admin LIMIT 1").fetchone())
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        c.close()
+
+
+def enroll_code(force=False) -> str | None:
+    if _admin_exists():
+        return None
+    if force or not os.path.exists(ENROLL):
+        code = '-'.join(secrets.token_hex(2).upper() for _ in range(4))
+        _write_secret(ENROLL, code)
+    return open(ENROLL).read().strip()
+
+
+def _issue(code: str | None):
+    ips = subprocess.run(['hostname', '-I'], capture_output=True, text=True).stdout.split()
+    lines = ['', 'kstore — interface d\'administration :']
+    lines += [f'    https://{ip}/' for ip in ips if ':' not in ip] or ['    (aucune adresse IPv4)']
+    if code:
+        lines += ['', f'Code d\'enrôlement (création du compte admin de secours) : {code}']
+    os.makedirs('/etc/issue.d', exist_ok=True)
+    with open('/etc/issue.d/kstore.issue', 'w') as f:
+        f.write('\n'.join(lines) + '\n\n')
+
+
+def firstboot():
+    os.makedirs(f'{VAR}/secrets', exist_ok=True)
+    if not os.path.exists(f'{VAR}/secrets/session.key'):
+        _write_secret(f'{VAR}/secrets/session.key', secrets.token_urlsafe(48))
+    try:
+        call('tls.selfsigned', {'force': False})
+    except SystemExit as e:
+        print(e, file=sys.stderr)
+    code = enroll_code()
+    _issue(code)
+    if code:
+        print(f'kstore : code d\'enrôlement {code}', flush=True)
+
+
+def self_update(new: str, prev: str):
+    def ver():
+        return subprocess.run(['dpkg-query', '-W', '-f', '${Version}', 'kstore'], capture_output=True, text=True).stdout
+    target = subprocess.run(['dpkg-deb', '-f', new, 'Version'], capture_output=True, text=True, check=True).stdout.strip()
+    state_f = '/var/lib/kstore-agent/selfupdate.json'
+    st = json.load(open(state_f)) if os.path.exists(state_f) else {}
+    print(f'mise à jour kstore {ver()} → {target}', flush=True)
+    env = dict(os.environ, DEBIAN_FRONTEND='noninteractive')
+    r = subprocess.run(['apt-get', 'install', '-y', '--allow-downgrades', new], env=env)
+    ok = r.returncode == 0 and ver() == target and _healthy(target)
+    if ok:
+        st.update(state='done', ended=int(time.time()), result=f'kstore {target} installé et contrôlé')
+        print(st['result'], flush=True)
+    else:
+        print('échec de la mise à jour : retour à la version précédente', flush=True)
+        if prev and os.path.exists(prev):
+            subprocess.run(['apt-get', 'install', '-y', '--allow-downgrades', prev], env=env)
+        back = ver()
+        if os.path.dirname(os.path.abspath(new)) == '/var/lib/kstore-agent/debs' and back != target:
+            os.unlink(new)            # paquet en échec : retiré des versions conservées pour retour arrière
+        st.update(state='rolled_back', ended=int(time.time()), result=f'échec ; version {back} rétablie',
+                  healthy_after_rollback=_healthy(back))
+        print(st['result'], flush=True)
+    with open(state_f, 'w') as f:
+        json.dump(st, f)
+    if not ok:
+        sys.exit(1)
+
+
+def _healthy(version: str, wait: int = 90) -> bool:
+    ctx = ssl._create_unverified_context()  # contrôle local de l'API (certificat autosigné possible)
+    t0 = time.time()
+    while time.time() - t0 < wait:
+        try:
+            with urllib.request.urlopen('https://127.0.0.1/api/health', context=ctx, timeout=5) as r:
+                h = json.load(r)
+            if h.get('version') == version and h.get('agent') == 'ok':
+                print(f'contrôle : API {h["version"]} et moteur joignables', flush=True)
+                return True
+        except Exception:
+            pass
+        time.sleep(2)
+    print('contrôle : API ou moteur injoignable après installation', flush=True)
+    return False
+
+
+def seal(poweroff: bool):
+    import glob
+    import shutil
+    subprocess.run(['systemctl', 'stop', 'kstore-api.service', 'kstore-firstboot.service', 'kstore-agent.service'],
+                   check=False)
+    retirer = [f'{VAR}/kstore.db', f'{VAR}/kstore.db-wal', f'{VAR}/kstore.db-shm', f'{VAR}/secrets', f'{VAR}/updates',
+               '/etc/kstore/tls', '/etc/kstore/secrets', '/var/lib/kstore-agent/applied.json',
+               '/var/lib/kstore-agent/iscsi-chap.json', '/var/lib/kstore-agent/selfupdate.json',
+               '/var/lib/kstore-agent/net-last-rollback.json', '/etc/issue.d/kstore.issue', '/var/lib/dbus/machine-id']
+    retirer += glob.glob('/etc/ssh/ssh_host_*') + glob.glob('/home/*/.ssh/authorized_keys') + \
+        glob.glob('/root/.ssh/authorized_keys') + glob.glob('/var/lib/kstore-agent/netplan-avant*')
+    for p in retirer:
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p, ignore_errors=True)
+        elif os.path.lexists(p):
+            os.unlink(p)
+        print('retiré :', p)
+    # comptes de console : mot de passe verrouillé ; diagnostic root par l'accès SSH de maintenance (clé publique +
+    # mot de passe sudo déposés par l'administrateur, page Accès & sécurité) ; l'administration passe par l'interface web
+    import pwd as _pwd
+    for p in _pwd.getpwall():
+        if p.pw_uid >= 1000 and p.pw_dir.startswith('/home/'):
+            subprocess.run(['usermod', '-L', p.pw_name], check=False)
+            print('mot de passe verrouillé :', p.pw_name)
+    open('/etc/machine-id', 'w').close()           # vide : systemd en génère un nouveau au démarrage
+    if shutil.which('cloud-init'):                # absent d'une installation Debian (preseed)
+        subprocess.run(['cloud-init', 'clean', '--logs', '--seed'], check=False)
+    # historiques et journaux de la machine modèle (adresses du réseau de construction, commandes tapées) : une OVA
+    # diffusée ne doit rien en garder (1.6.1)
+    traces = ['/var/log/installer', '/var/log/kstore-postinstall.log', '/root/.bash_history', '/root/.lesshst',
+              '/root/.ssh/known_hosts', '/root/.wget-hsts']
+    traces += glob.glob('/home/*/.bash_history') + glob.glob('/home/*/.lesshst') + glob.glob('/home/*/.ssh/known_hosts') \
+        + glob.glob('/var/lib/dhcp/*.lease*') + glob.glob('/var/lib/systemd/network/*')
+    subprocess.run(['systemctl', 'stop', 'rsyslog.service', 'syslog.socket'], check=False)
+    for p in traces:
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p, ignore_errors=True)
+        elif os.path.lexists(p):
+            os.unlink(p)
+    for racine, dossiers, fichiers in os.walk('/var/log'):
+        dossiers[:] = [d for d in dossiers if d != 'journal']   # journal systemd : journalctl ci-dessous
+        for f in fichiers:
+            p = os.path.join(racine, f)
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            if re.search(r'\.(gz|xz|old|\d+)$', f):
+                os.unlink(p)
+            else:
+                open(p, 'w').close()                   # vidé, droits et propriétaire conservés
+    print('journaux et historiques vidés')
+    subprocess.run(['journalctl', '--rotate'], check=False)
+    subprocess.run(['journalctl', '--vacuum-time=1s'], check=False)
+    subprocess.run(['apt-get', 'clean'], check=False)
+    subprocess.run(['fstrim', '-av'], check=False)
+    print('modèle scellé : secrets et identités régénérés au premier démarrage de chaque copie')
+    if poweroff:
+        subprocess.run(['systemctl', 'poweroff'], check=False)
+
+
+def reset_admin():
+    c = sqlite3.connect(DB)
+    c.execute('DELETE FROM local_admin')
+    c.commit()
+    c.close()
+    code = enroll_code(force=True)
+    _issue(code)
+    print(f'compte admin local supprimé ; nouveau code d\'enrôlement : {code}')
+
+
+def main(argv=None):
+    a = argv or sys.argv[1:]
+    if not a:
+        print(__doc__)
+        return 2
+    if os.geteuid() != 0:
+        raise SystemExit('kstore-ctl : root requis')
+    cmd = a[0]
+    if cmd == 'firstboot':
+        firstboot()
+    elif cmd == 'enroll-code':
+        code = enroll_code(force='--new' in a)
+        _issue(code)
+        print(code or 'un compte admin local existe déjà (kstore-ctl reset-admin pour le réinitialiser)')
+    elif cmd == 'reset-admin':
+        reset_admin()
+    elif cmd == 'snapshot-run' and len(a) == 2:
+        print(call('snapshot.run', {'policy': a[1]}, actor=f'minuterie {a[1]}'))
+    elif cmd == 'nvmet-restore':
+        from .agent import block
+        block.nvme_restore()
+    elif cmd == 'self-update' and len(a) == 3:
+        self_update(a[1], a[2])
+    elif cmd == 'seal':
+        seal('--poweroff' in a)
+    elif cmd == 'call' and len(a) >= 2:
+        print(json.dumps(call(a[1], json.loads(a[2]) if len(a) > 2 else {}), indent=1, ensure_ascii=False,
+                         default=str))
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,290 @@
+"""kstore-agent : démon root sans réseau. Socket Unix /run/kstore/agent.sock (0660 root:kstore).
+
+Protocole : une requête JSON par connexion {"op", "args", "actor"} ; réponses en lignes JSON :
+{"log": "..."}* puis {"ok": true, "result": ...} ou {"ok": false, "error": "...", "kind": "plan|cmd|internal"}.
+Seuls root et l'utilisateur « kstore » (SO_PEERCRED) sont acceptés. Liste fermée d'opérations typées.
+"""
+from __future__ import annotations
+
+import grp
+import json
+import os
+import pwd
+import socket
+import socketserver
+import struct
+import sys
+import syslog
+import threading
+import traceback
+
+from pydantic import ValidationError
+
+from ..schema import DesiredState
+from . import block, engine, ha, identity, network, shares, storage, support, system
+from .plan import PlanError
+from .sysrun import CmdError, set_logger
+
+SOCK = '/run/kstore/agent.sock'
+MAX_REQ = 8 << 20
+MUT = threading.Lock()
+
+
+def _desired(a):
+    return DesiredState.model_validate(a['desired'])
+
+
+def _secrets(a) -> dict[str, str]:
+    s = a.get('secrets') or {}
+    if not isinstance(s, dict) or not all(isinstance(k, str) and isinstance(v, str) and len(v) <= 256 for k, v in s.items()):
+        raise PlanError('secrets : dictionnaire de chaînes')
+    return s
+
+
+def _str(a, k, maxlen=256, required=True):
+    v = a.get(k)
+    if v is None and not required:
+        return None
+    if not isinstance(v, str) or not v or len(v) > maxlen:
+        raise PlanError(f'paramètre {k} invalide')
+    return v
+
+
+def _secret_ref(a):
+    import re
+    r = _str(a, 'ref', 63)
+    if not re.fullmatch(r'[a-z][a-z0-9-]{0,62}', r):
+        raise PlanError('référence de secret invalide')
+    return r
+
+
+def _secrets_export(_):
+    out = {}
+    if os.path.isdir(block.SECRETS):
+        for f in sorted(os.listdir(block.SECRETS)):
+            out[f] = open(os.path.join(block.SECRETS, f)).read()
+    return out
+
+
+def _secrets_import(a):
+    s = a.get('secrets') or {}
+    for k, v in s.items():
+        block.secret_set(_secret_ref({'ref': k}), str(v))
+    return len(s)
+
+
+def _config_files(_):
+    from .sysrun import read
+    files = {}
+    for p in (shares.SMB_CONF, shares.EXPORTS, shares.NFS_CONF, block.RTS_SAVE, block.NVMET_JSON, network.NETPLAN_FILE,
+              shares.DIRECTORY, engine.APPLIED, '/etc/krb5.conf'):
+        t = read(p)
+        if t is not None:
+            files[p] = t
+    files['net conf list'] = shares.registry_dump()
+    for f in sorted(os.listdir(storage.UNIT_DIR)):
+        if f.endswith(('.mount', '.timer')) and ('srv-kstore' in f or f.startswith(storage.TIMER_PREFIX)):
+            files[f'{storage.UNIT_DIR}/{f}'] = read(f'{storage.UNIT_DIR}/{f}') or ''
+    return files
+
+
+OPS = {
+    # lecture
+    'ping': (False, lambda a: {'pong': True, 'pid': os.getpid()}),
+    'observe': (False, lambda a: engine.observe_all()),
+    'disks': (False, lambda a: storage.disks()),
+    'smart': (False, lambda a: storage.smart(_str(a, 'path'))),
+    'applied': (False, lambda a: engine.applied().model_dump()),
+    'drift': (False, lambda a: engine.drift()),
+    'plan': (False, lambda a: engine.plan(_desired(a), _secrets(a))),
+    'snapshots': (False, lambda a: storage.observe()['snapshots']),
+    'smb.status': (False, lambda a: shares.smb_status()),
+    'nfs.clients': (False, lambda a: shares.nfs_clients()),
+    'principals': (False, lambda a: shares.directory_principals(a.get('prefix', '')[:64])),
+    'ad.status': (False, lambda a: identity.ad_status()),
+    'ad.checks': (False, lambda a: identity.ad_checks(_str(a, 'realm', 200).lower())),
+    'net.observe': (False, lambda a: network.observe()),
+    'services': (False, lambda a: system.services_observe()),
+    'updates.list': (False, lambda a: system.updates_list()),
+    'updates.changelog': (False, lambda a: system.updates_changelog(_str(a, 'package', 100))),
+    'tls.info': (False, lambda a: system.tls_info()),
+    'host.info': (False, lambda a: system.host_info()),
+    'ssh.info': (False, lambda a: system.ssh_access_info()),
+    'config.files': (False, _config_files),
+    'secrets.export': (False, _secrets_export),
+    'iscsi.observe': (False, lambda a: block.iscsi_observe()),
+    'selfupdate.status': (False, lambda a: system.selfupdate_status()),
+    'ha.status': (False, lambda a: ha.status()),
+    'ha.export': (False, lambda a: ha.export_state()),
+    'ha.jeton': (False, lambda a: ha.jeton_actuel()),
+    'hw.status': (False, lambda a: system.materiel_status()),
+    # écriture
+    'apply': (True, lambda a: engine.apply(_desired(a), _str(a, 'hash', 64), a.get('confirm') or [], _secrets(a),
+                                           a.get('_actor', '?'))),
+    'rescan': (True, lambda a: storage.rescan()),
+    'wipe': (True, lambda a: storage.wipe(_str(a, 'byid', 220))),
+    'snapshot.create': (True, lambda a: storage.snapshot_create(engine.applied(), _str(a, 'volume', 31), None)),
+    'snapshot.delete': (True, lambda a: storage.snapshot_delete(_str(a, 'id', 200))),
+    'snapshot.rollback': (True, lambda a: storage.snapshot_rollback(engine.applied(), _str(a, 'id', 200))),
+    'snapshot.run': (True, lambda a: engine.snapshot_run(_str(a, 'policy', 31))),
+    'secret.set': (True, lambda a: block.secret_set(_secret_ref(a), _str(a, 'value', 256))),
+    'secrets.import': (True, _secrets_import),
+    'user.password': (True, lambda a: identity.set_smb_password(_str(a, 'name', 32), _str(a, 'password', 256))),
+    'ad.join': (True, lambda a: identity.ad_join(engine.applied(), _str(a, 'realm', 200), _str(a, 'user', 200),
+                                                 _str(a, 'password', 256), _str(a, 'ou', 250, False))),
+    'ad.leave': (True, lambda a: identity.ad_leave(engine.applied(), _str(a, 'user', 200, False),
+                                                   _str(a, 'password', 256, False))),
+    'net.try': (True, lambda a: network.try_(a.get('config'), int(a.get('timeout', 120)), a.get('_actor', '?'))),
+    'net.confirm': (True, lambda a: network.confirm()),
+    'net.rollback': (True, lambda a: network.rollback('annulé par l\'utilisateur')),
+    'service.action': (True, lambda a: system.service_action(_str(a, 'unit', 80), _str(a, 'action', 10))),
+    'updates.refresh': (True, lambda a: system.updates_refresh()),
+    'updates.upgrade': (True, lambda a: system.updates_upgrade(a.get('packages') or None)),
+    'updates.hold': (True, lambda a: system.updates_hold(_str(a, 'package', 100), bool(a.get('hold')))),
+    'hw.set': (True, lambda a: system.materiel_set(a.get('reglages') or {})),
+    'reboot': (True, lambda a: system.reboot()),
+    'poweroff': (True, lambda a: system.poweroff()),
+    'ssh.set': (True, lambda a: system.ssh_access_set(a.get('keys') or [], _str(a, 'password', 128, False),
+                                                      bool(a.get('enabled')))),
+    'selfupdate.start': (True, lambda a: system.selfupdate_start(_str(a, 'path', 300), _str(a, 'sha256', 64))),
+    'tls.install': (True, lambda a: system.tls_install(_str(a, 'cert', 200_000), _str(a, 'key', 50_000))),
+    'tls.selfsigned': (True, lambda a: system.tls_selfsigned(force=bool(a.get('force')))),
+    'host.set': (True, lambda a: system.host_set(a.get('hostname'), a.get('timezone'), a.get('ntp'))),
+    'ha.reseau': (True, lambda a: ha.reseau(a.get('params') or {}, a['_actor'])),
+    'ha.remplacer': (True, lambda a: ha.remplacer(a.get('params') or {}, a['_actor'])),
+    'ha.setup': (True, lambda a: ha.setup(a.get('params') or {}, [str(x) for x in a.get('confirm') or []], a['_actor'])),
+    'ha.promote': (True, lambda a: ha.promote(bool(a.get('auto')), bool(a.get('force')), a['_actor'], _res(a))),
+    'ha.demote': (True, lambda a: ha.demote(bool(a.get('maintenance')), a['_actor'], _res(a))),
+    'ha.actif_actif': (True, lambda a: ha.actif_actif(a.get('params') or {}, [str(x) for x in a.get('confirm') or []],
+                                                      a['_actor'])),
+    'ha.temoin_setup': (True, lambda a: ha.temoin_setup(a.get('params') or {}, a['_actor'])),
+    'ha.temoin_retirer': (True, lambda a: ha.temoin_retirer(_str(a, 'cluster', 31), a['_actor'])),
+    'ha.maintenance': (True, lambda a: ha.set_maintenance(bool(a.get('on')), a['_actor'])),
+    'ha.store': (True, lambda a: ha.store_state(a.get('bundle') or {})),
+    'ha.resolve': (True, lambda a: ha.resolve_split(a['_actor'], _res(a))),
+    'ha.reconnect': (True, lambda a: ha.reconnect(_res(a), bool(a.get('discard')), a['_actor'])),
+    'ha.seen_active': (True, lambda a: ha.seen_active()),
+    'ha.announce': (False, lambda a: ha.announce()),
+    'support.bundle': (False, lambda a: support.bundle(bool(a.get('pair')), bool(a.get('inline')))),
+    'syslog.status': (False, lambda a: system.syslog_observe()),
+    'syslog.test': (False, lambda a: system.syslog_test(a['_actor'])),
+}
+
+def _res(a: dict) -> str | None:
+    r = a.get('res')
+    if r is None:
+        return None
+    if r not in ('kha', 'khb', 'khc'):
+        raise ValueError('ressource : kha, khb ou khc')
+    return r
+
+
+# opérations non bloquées par le verrou de mutation (lecture rapide ou confirmation réseau)
+SANS_VERROU = {'net.confirm', 'net.rollback'}
+
+
+def allowed_uids() -> set[int]:
+    uids = {0}
+    try:
+        uids.add(pwd.getpwnam('kstore').pw_uid)
+    except KeyError:
+        pass
+    return uids
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        cred = self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+        pid, uid, gid = struct.unpack('3i', cred)
+        if uid not in allowed_uids():
+            self._send({'ok': False, 'error': 'accès refusé', 'kind': 'auth'})
+            return
+        line = self.rfile.readline(MAX_REQ)
+        try:
+            req = json.loads(line)
+            op, args = req['op'], req.get('args') or {}
+            if op not in OPS or not isinstance(args, dict):
+                raise PlanError(f'opération inconnue : {op}')
+            args['_actor'] = str(req.get('actor', f'uid {uid}'))[:200]
+        except (ValueError, KeyError, PlanError) as e:
+            self._send({'ok': False, 'error': str(e), 'kind': 'plan'})
+            return
+        mut, fn = OPS[op]
+        set_logger(lambda m: self._send({'log': m}))
+        if mut:
+            syslog.syslog(syslog.LOG_NOTICE, f'op={op} actor={args["_actor"]}')
+        try:
+            if mut and op not in SANS_VERROU:
+                with MUT:
+                    res = fn(args)
+            else:
+                res = fn(args)
+            self._send({'ok': True, 'result': res})
+        except ValidationError as e:
+            self._send({'ok': False, 'error': _verr(e), 'kind': 'plan'})
+        except PlanError as e:
+            self._send({'ok': False, 'error': str(e), 'kind': 'plan'})
+        except CmdError as e:
+            self._send({'ok': False, 'error': str(e), 'kind': 'cmd'})
+        except Exception as e:
+            traceback.print_exc()
+            self._send({'ok': False, 'error': f'{type(e).__name__}: {e}', 'kind': 'internal'})
+        finally:
+            set_logger(None)
+
+    def _send(self, obj):
+        try:
+            self.wfile.write((engine.dump_json(obj) + '\n').encode())
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def _verr(e: ValidationError) -> str:
+    return '; '.join(f"{'.'.join(str(x) for x in err['loc'])} : {err['msg']}" for err in e.errors()[:8])
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def _notify_ready():
+    addr = os.environ.get('NOTIFY_SOCKET')
+    if not addr:
+        return
+    if addr.startswith('@'):
+        addr = '\0' + addr[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as n:
+        n.connect(addr)
+        n.sendall(b'READY=1')
+
+
+def main():
+    syslog.openlog('kstore-agent', syslog.LOG_PID, syslog.LOG_DAEMON)
+    os.makedirs('/run/kstore', exist_ok=True)
+    os.makedirs('/var/lib/kstore-agent', mode=0o700, exist_ok=True)
+    try:
+        gid = grp.getgrnam('kstore').gr_gid
+        os.chown('/run/kstore', 0, gid)
+        os.chmod('/run/kstore', 0o750)
+    except KeyError:
+        gid = None
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    old = os.umask(0o117)
+    srv = Server(SOCK, Handler)
+    os.umask(old)
+    if gid is not None:
+        os.chown(SOCK, 0, gid)
+    os.chmod(SOCK, 0o660)
+    engine.startup()
+    _notify_ready()
+    print('kstore-agent prêt sur', SOCK, flush=True)
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

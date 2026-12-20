@@ -1,0 +1,244 @@
+/* Généré par tools/docs/schema-ha.py — ne pas modifier à la main. */
+.ha-schema {
+  --page: #17242b; --carte: #21333b; --trait-carte: #0e161b; --fond-schema: #1c2a33; --bord-schema: #26353f;
+  --lien: #75858f; --boite: #2b3a45; --boite-bord: #6f808b; --disque: #2e3e4a; --disque-bord: #8a9aa5; --ico: #cfd8de;
+  --titre: #e9ecef; --corps: #adbbc4; --sous: #aab7c0; --label: #8b979f;
+  --on: #49afd9; --ok: #6cbf3b; --ko: #f35e44; --warn: #e8922f; --off: #8a979f; --bouton: #4aaed9;
+  --font: 'Inter', 'Metropolis', 'Segoe UI', Roboto, system-ui, sans-serif;
+}
+.ha-schema .carte { background: var(--carte); border-radius: 3px; box-shadow: 0 1px 0 #2f3c46, 0 2px 3px rgba(0,0,0,.35); margin-bottom: 24px; }
+.ha-schema .carte > header { display: flex; align-items: center; gap: 10px; padding: 0 24px; height: 50px; border-bottom: 1px solid var(--trait-carte); }
+.ha-schema .carte > header h2 { margin: 0; color: var(--titre); font-size: 14px; font-weight: 500; text-transform: uppercase; letter-spacing: .3px; }
+.ha-schema .carte > header .ico { width: 20px; height: 20px; }
+.ha-schema .carte > header .ico.c1 { color: var(--on); }
+.ha-schema .carte > header .ico.c2 { color: #62a420; }
+.ha-schema .carte > header .public { color: var(--sous); font-size: 13px; margin-left: 4px; }
+.ha-schema .legende { margin-left: auto; display: flex; gap: 18px; font-size: 13px; color: var(--sous); }
+.ha-schema .legende span { display: inline-flex; align-items: center; gap: 7px; }
+.ha-schema .legende i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.ha-schema .legende i.ok { background: var(--ok); }
+.ha-schema .legende i.on { background: var(--on); }
+.ha-schema .legende i.warn { background: var(--warn); }
+.ha-schema .legende i.ko { background: var(--ko); }
+.ha-schema .corps-carte { padding: 20px 24px 24px; }
+.ha-schema .situations { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+.ha-schema .situations .lib { font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--sous); margin-right: 6px; }
+.ha-schema .hs-btn { font: 500 12px/1 var(--font); text-transform: uppercase; letter-spacing: 1.2px; height: 36px; padding: 0 20px;
+  border-radius: 3px; border: 1px solid var(--bouton); background: transparent; color: var(--bouton); cursor: pointer;
+  transition: background .12s, color .12s; }
+.ha-schema .hs-btn:hover { background: rgba(74,174,217,.12); }
+.ha-schema .hs-btn:focus-visible { outline: 1px solid #fff; outline-offset: 2px; }
+.ha-schema .hs-btn[aria-pressed="true"] { background: var(--bouton); color: #0e1a20; }
+.ha-schema .panneau { background: var(--fond-schema); border: 1px solid var(--bord-schema); border-radius: 3px; overflow-x: auto; }
+.ha-schema .schema { display: block; margin: 0 auto; font-family: var(--font); overflow: visible; }
+.ha-schema .explication { display: flex; gap: 14px; align-items: flex-start; margin-top: 16px; padding: 12px 16px;
+  background: #1b2730; border: 1px solid #33434f; border-left: 3px solid var(--ok); border-radius: 2px; min-height: 76px; }
+.ha-schema .explication.warn { border-left-color: var(--warn); }
+.ha-schema .explication.ko { border-left-color: var(--ko); }
+.ha-schema .explication b { display: block; color: var(--titre); font-weight: 600; font-size: 14px; margin-bottom: 2px; }
+.ha-schema .explication p { margin: 0; color: var(--corps); font-size: 14px; }
+.ha-schema .note { font-size: 13px; color: var(--sous); margin: 14px 0 0; }
+.ha-schema table { width: 100%; border-collapse: collapse; margin-top: 18px; font-size: 13px; }
+.ha-schema th { text-align: left; font-weight: 500; font-size: 12px; color: var(--sous); text-transform: uppercase; letter-spacing: .6px;
+  padding: 9px 12px; border-bottom: 1px solid var(--trait-carte); }
+.ha-schema td { padding: 10px 12px; border-bottom: 1px solid #2c3d46; color: var(--titre); }
+.ha-schema td .s { color: var(--sous); }
+.ha-schema td.ip { font-variant-numeric: tabular-nums; color: #d9e9f2; }
+
+
+/* --- SVG : charte topologie NSX (reseau.css) --- */
+.ha-schema .schema text { font-family: var(--font); }
+.ha-schema .l { fill: none; stroke: var(--lien); stroke-width: 1.25; stroke-linecap: round; }
+.ha-schema .l.actif { stroke: var(--on); stroke-width: 1.5; }
+.ha-schema .l.attente { stroke-dasharray: 3 5; }
+.ha-schema .flux { fill: none; stroke: var(--on); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 0 16;
+  animation: flux 1.4s linear infinite; }
+.ha-schema .flux.clair { stroke: #dff3fb; stroke-width: 2.25; }
+@keyframes flux { to { stroke-dashoffset: -16; } }
+.ha-schema .boite { fill: var(--boite); stroke: var(--boite-bord); stroke-width: 1; }
+.ha-schema .disque { fill: var(--disque); stroke: var(--disque-bord); stroke-width: 1.25; }
+.ha-schema .port { fill: var(--disque); stroke: var(--disque-bord); stroke-width: 1.25; }
+.ha-schema .filet { stroke: #3a4b58; stroke-width: 1; }
+.ha-schema .ico { color: var(--ico); }
+.ha-schema .nom { fill: var(--titre); font-size: 13px; font-weight: 500; }
+.ha-schema .nom.grand { font-size: 15px; }
+.ha-schema .sous { fill: var(--sous); font-size: 12px; }
+.ha-schema .ip { fill: #d9e9f2; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ha-schema .cible { fill: var(--on); font-size: 12.5px; }
+.ha-schema .ko-t, .ha-schema .cible.ko-t { fill: #ff8f7c; }
+.ha-schema .warn-t { fill: #f2b066; }
+.ha-schema .jonction { fill: #f476c4; stroke: none; }
+.ha-schema .ouvrir { display: none; cursor: pointer; }
+.ha-schema .ouvrir .ouv { fill: none; stroke: #49afd9; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.ha-schema .ouvrir .ouv-fond { fill: transparent; stroke: none; }
+.ha-schema .ouvrir:hover .ouv-fond { fill: rgba(73, 175, 217, .18); }
+.ha-schema .et { fill: var(--sous); font-size: 12px; paint-order: stroke; stroke: var(--fond-schema); stroke-width: 6px; stroke-linejoin: round; }
+.ha-schema .et.ko { fill: #ff8f7c; }
+.ha-schema .etat { font-size: 13px; }
+.ha-schema .etat.ok { fill: #9fd57a; }
+.ha-schema .etat.on { fill: #8fd0ec; }
+.ha-schema .etat.warn { fill: #f2b066; }
+.ha-schema .etat.ko { fill: #ff8f7c; }
+.ha-schema .pt.ok { fill: var(--ok); }
+.ha-schema .pt.on { fill: var(--on); }
+.ha-schema .pt.warn { fill: var(--warn); }
+.ha-schema .pt.ko { fill: var(--ko); }
+.ha-schema .donnee { fill: var(--titre); font-size: 13px; }
+.ha-schema .pill.on { fill: rgba(73,175,217,.14); stroke: var(--on); stroke-width: 1; }
+.ha-schema .pill.attente { fill: none; stroke: var(--lien); stroke-width: 1; stroke-dasharray: 3 3; }
+.ha-schema .pill-ip { fill: #dff3fb; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ha-schema .pill-t { fill: #8fd0ec; font-size: 12px; }
+.ha-schema .pill-ip.off, .ha-schema .pill-t.off { fill: var(--sous); }
+
+
+/* --- situations du schéma 1 --- */
+.ha-schema .v-ok, .ha-schema .v-maint, .ha-schema .v-panne, .ha-schema .hb, .ha-schema .cp, .ha-schema .cp-ok, .ha-schema .vers-a, .ha-schema .vers-b { display: none; }
+.ha-schema [data-etat="ok"] .v-ok, .ha-schema [data-etat="maint"] .v-maint, .ha-schema [data-etat="panne"] .v-panne { display: inline; }
+.ha-schema [data-etat="ok"] .hb-ok, .ha-schema [data-etat="maint"] .hb-off, .ha-schema [data-etat="panne"] .hb-ko { display: inline; }
+.ha-schema .hb-off, .ha-schema .cp-off { stroke-dasharray: 3 5; }
+.ha-schema .hb-ko { stroke: var(--ko); stroke-dasharray: 5 4; stroke-width: 1.5; }
+.ha-schema [data-etat="ok"] .cp-ok, .ha-schema [data-etat="maint"] .cp-off, .ha-schema [data-etat="panne"] .cp-off { display: inline; }
+.ha-schema [data-etat="ok"] .vers-a.actif, .ha-schema [data-etat="ok"] .vers-a.flux, .ha-schema [data-etat="ok"] .vers-b.attente { display: inline; }
+.ha-schema [data-etat="maint"] .vers-b.actif, .ha-schema [data-etat="maint"] .vers-b.flux, .ha-schema [data-etat="maint"] .vers-a.attente, .ha-schema [data-etat="panne"] .vers-b.actif, .ha-schema [data-etat="panne"] .vers-b.flux, .ha-schema [data-etat="panne"] .vers-a.attente { display: inline; }
+.ha-schema [data-etat="maint"] .srv-a .boite { stroke: var(--warn); stroke-dasharray: 4 3; }
+.ha-schema [data-etat="panne"] .srv-a .boite { stroke: var(--ko); stroke-dasharray: 4 3; }
+.ha-schema [data-etat="panne"] .srv-a .att { opacity: .45; }
+.ha-schema .v-ok, .ha-schema .v-maint, .ha-schema .v-panne, .ha-schema .vers-a, .ha-schema .vers-b, .ha-schema .hb, .ha-schema .cp { animation: apparait .35s ease-out; }
+
+/* actif / actif avec témoin (2026-12-20) : un schéma par mode, liens adresse A / B vers le serveur qui la sert */
+.ha-schema [data-mode="aa"] .ap-only, .ha-schema [data-mode="ap"] .aa-only { display: none; }
+.ha-schema .pb-a { display: none; }
+.ha-schema .flux.pa, .ha-schema .flux.pb { animation: flux 1.4s linear infinite; }
+.ha-schema .l.tm { stroke-dasharray: 2 4; }
+.ha-schema .tm-ko { display: none; }
+.ha-schema [data-tm~="a"] .tm-a.tm-ok, .ha-schema [data-tm~="b"] .tm-b.tm-ok, .ha-schema [data-etat="panne"] .tm-a.tm-ok { display: none; }
+.ha-schema [data-tm~="a"] .tm-a.tm-ko, .ha-schema [data-tm~="b"] .tm-b.tm-ko, .ha-schema [data-etat="panne"] .tm-a.tm-ko, .ha-schema [data-tm~="ko"] .tm-l { display: inline; stroke: var(--ko); stroke-dasharray: 5 4; stroke-width: 1.5; }
+.ha-schema .flux.vers-a, .ha-schema .flux.vers-b, .ha-schema .flux.cp-ok { animation: flux 1.4s linear infinite; }
+@keyframes apparait { from { opacity: 0; } to { opacity: 1; } }
+
+/* --- les trois réseaux du setup --- */
+.ha-schema .n-st { stroke: #6fbfe2; }
+.ha-schema .n-mg { stroke: #b39cf0; }
+.ha-schema .n-rp { stroke: #f476c4; }
+.ha-schema .ico.c-st { color: #6fbfe2; }
+.ha-schema .ico.c-mg { color: #b39cf0; }
+.ha-schema .ico.c-rp { color: #f476c4; }
+.ha-schema .carte > header .ico.c-st { color: #6fbfe2; }
+.ha-schema .flux.f-st { stroke: #dff3fb; stroke-width: 2.25; }
+.ha-schema .flux.f-rp { stroke: #fbd3ec; stroke-width: 2.25; }
+.ha-schema .et.st { fill: #a9dcf2; }
+.ha-schema .et.rp { fill: #f9b3dd; }
+.ha-schema .pill.st { fill: rgba(111,191,226,.14); stroke: #6fbfe2; stroke-width: 1; }
+.ha-schema .legende .ln { display: inline-block; width: 22px; height: 0; border-top: 1.5px solid; }
+.ha-schema .legende .ln.st { border-color: #6fbfe2; }
+.ha-schema .legende .ln.mg { border-color: #b39cf0; }
+.ha-schema .legende .ln.rp { border-color: #f476c4; }
+.ha-schema .var-port, .ha-schema .var-vst, .ha-schema .var-vmg { display: none; animation: apparait .35s ease-out; }
+.ha-schema [data-var="port"] .var-port, .ha-schema [data-var="vst"] .var-vst, .ha-schema [data-var="vmg"] .var-vmg { display: inline; }
+.ha-schema .flux.var-port, .ha-schema .flux.var-vst, .ha-schema .flux.var-vmg { animation: flux 1.4s linear infinite; }
+.ha-schema #setup .flux.fb { display: none; }
+.ha-schema .et.mg { fill: #d3c6f7; }
+
+/* 3 nœuds sans témoin (2026-12-20) : schémas propres au mode, masqués dans les deux autres */
+.ha-schema [data-mode="n3"] .ap-only, .ha-schema [data-mode="n3"] .aa-only, .ha-schema [data-mode="n3"] .n2-only, .ha-schema [data-mode="ap"] .n3-only, .ha-schema [data-mode="aa"] .n3-only, .ha-schema .n3x { display: none; }
+.ha-schema [data-etat="maint"] .l.cut-a { stroke: var(--warn); stroke-dasharray: 5 4; }
+.ha-schema [data-etat="panne"] .l.cut-a { stroke: var(--ko); stroke-dasharray: 5 4; }
+.ha-schema [data-etat="maint"] .flux.cut-a, .ha-schema [data-etat="panne"] .flux.cut-a { display: none; }
+.ha-schema [data-etat="maint"] .srv3-a .boite { stroke: var(--warn); stroke-dasharray: 4 3; }
+.ha-schema [data-etat="panne"] .srv3-a .boite { stroke: var(--ko); stroke-dasharray: 4 3; }
+.ha-schema [data-etat="panne"] .srv3-a .att { opacity: .45; }
+@media (prefers-reduced-motion: reduce) {.ha-schema .flux { animation: none !important; stroke-dasharray: none; stroke-width: 1.5; }
+}
+.ha-schema.live .situations, .ha-schema.live table, .ha-schema.live .note { display: none; }
+/* actif / actif : adresse A et adresse B vers le serveur qui sert chacune (data-pa / data-pb, vide : personne) */
+.ha-schema.live #cluster .pa, .ha-schema.live #cluster .pb { display: none; }
+.ha-schema.live #cluster[data-pa="a"] .pa-a, .ha-schema.live #cluster[data-pa="b"] .pa-b,
+.ha-schema.live #cluster[data-pb="a"] .pb-a, .ha-schema.live #cluster[data-pb="b"] .pb-b { display: inline; }
+.ha-schema.rep1 .rep2 { display: none; }
+.ha-schema.live #setup[data-etat="maint"][data-souci="a"] .nd-a,
+.ha-schema.live #setup[data-etat="maint"][data-souci="b"] .nd-b { stroke: var(--warn); stroke-dasharray: 4 3; }
+.ha-schema.live #setup[data-etat="panne"][data-souci="a"] .nd-a,
+.ha-schema.live #setup[data-etat="panne"][data-souci="b"] .nd-b { stroke: var(--ko); stroke-dasharray: 4 3; }
+/* page HA : un seul encadré d'état, sous le raccordement (2026-12-20 : « et delete le premier ») */
+.ha-schema.live #explication { display: none; }
+/* nœuds fixes (01a à gauche, 01b à droite) : liens et flux vers l'actif réel, cadre du nœud en maintenance / en panne */
+.ha-schema.live #cluster .vers-a, .ha-schema.live #cluster .vers-b { display: none; }
+.ha-schema.live #cluster[data-actif="a"] .vers-a.actif, .ha-schema.live #cluster[data-actif="a"] .vers-a.flux,
+.ha-schema.live #cluster[data-actif="a"] .vers-b.attente, .ha-schema.live #cluster[data-actif="b"] .vers-b.actif,
+.ha-schema.live #cluster[data-actif="b"] .vers-b.flux, .ha-schema.live #cluster[data-actif="b"] .vers-a.attente { display: inline; }
+.ha-schema.live #cluster .srv .boite { stroke: var(--boite-bord); stroke-dasharray: none; }
+.ha-schema.live #cluster .srv .att { opacity: 1; }
+.ha-schema.live #cluster[data-etat="maint"][data-souci="a"] .srv-a .boite,
+.ha-schema.live #cluster[data-etat="maint"][data-souci="b"] .srv-b .boite { stroke: var(--warn); stroke-dasharray: 4 3; }
+.ha-schema.live #cluster[data-etat="panne"][data-souci="a"] .srv-a .boite,
+.ha-schema.live #cluster[data-etat="panne"][data-souci="b"] .srv-b .boite { stroke: var(--ko); stroke-dasharray: 4 3; }
+.ha-schema.live #cluster[data-etat="panne"][data-souci="a"] .srv-a .att,
+.ha-schema.live #cluster[data-etat="panne"][data-souci="b"] .srv-b .att { opacity: .45; }
+.ha-schema.live #setup[data-actif="b"] .flux.fa { display: none; }
+.ha-schema.live #setup[data-actif="b"][data-var="port"] .flux.fb.var-port,
+.ha-schema.live #setup[data-actif="b"][data-var="vst"] .flux.fb.var-vst,
+.ha-schema.live #setup[data-actif="b"][data-var="vmg"] .flux.fb.var-vmg { display: inline; }
+/* liens coupés (câble débranché, interface arrêtée) : en rouge pointillé, plus de flux dessus */
+.ha-schema.live #setup[data-down~="mg-a"] .lk-mg-a, .ha-schema.live #setup[data-down~="mg-b"] .lk-mg-b,
+.ha-schema.live #setup[data-down~="st-a"] .lk-st-a, .ha-schema.live #setup[data-down~="st-b"] .lk-st-b,
+.ha-schema.live #setup[data-down~="rp"] .lk-rp, .ha-schema.live #setup[data-down~="rp-a"] .lk-rp-a,
+.ha-schema.live #setup[data-down~="rp-b"] .lk-rp-b, .ha-schema.live #setup[data-down~="rp2"] .lk-rp2,
+.ha-schema.live #setup[data-down~="rp2-a"] .lk-rp2-a, .ha-schema.live #setup[data-down~="rp2-b"] .lk-rp2-b { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down~="rp"] .flux.f-rp, .ha-schema.live #setup[data-down~="st-a"] .flux.fa,
+.ha-schema.live #setup[data-down~="st-b"] .flux.fb { display: none; }
+.ha-schema.live .ko-t { fill: #ff8f7c; }
+.ha-schema.live .warn-t { fill: #f2b066; }
+.ha-schema.live #cluster[data-hb="partiel"] .hb-ok { stroke: var(--warn); stroke-dasharray: 5 4; }
+.ha-schema.live #cluster[data-hb="ko"] .hb { display: none; }
+.ha-schema.live #cluster[data-hb="ko"] .hb-ko { display: inline; }
+.ha-schema.live #cluster[data-cp="ko"] .cp, .ha-schema.live #cluster[data-cp="ko"] .cp-ok { display: none; }
+.ha-schema.live #cluster[data-cp="ko"] .cp-off { display: inline; stroke: var(--ko); stroke-dasharray: 5 4; }
+/* 3 nœuds : adresse r vers le serveur réel (data-p3 = « A-a B-b C-c »), copies coupées (data-cp3), cadres des
+   nœuds en maintenance / injoignables (data-s3 = « a-maint b-panne »), liens réseau coupés (data-down3) */
+.ha-schema.live #cluster .n3v { display: none; }
+.ha-schema.live #cluster[data-p3~="A-a"] .n3v-A-a { display: inline; }
+.ha-schema.live #cluster[data-p3~="A-b"] .n3v-A-b { display: inline; }
+.ha-schema.live #cluster[data-p3~="A-c"] .n3v-A-c { display: inline; }
+.ha-schema.live #cluster[data-p3~="B-a"] .n3v-B-a { display: inline; }
+.ha-schema.live #cluster[data-p3~="B-b"] .n3v-B-b { display: inline; }
+.ha-schema.live #cluster[data-p3~="B-c"] .n3v-B-c { display: inline; }
+.ha-schema.live #cluster[data-p3~="C-a"] .n3v-C-a { display: inline; }
+.ha-schema.live #cluster[data-p3~="C-b"] .n3v-C-b { display: inline; }
+.ha-schema.live #cluster[data-p3~="C-c"] .n3v-C-c { display: inline; }
+.ha-schema.live #cluster .l.cut-a { stroke: var(--lien); stroke-dasharray: none; }
+.ha-schema.live #cluster .flux.cut-a { display: inline; }
+.ha-schema.live #cluster[data-cp3~="A"] .cp3-A { stroke: var(--ko); stroke-dasharray: 5 4; stroke-width: 1.5; }
+.ha-schema.live #cluster[data-cp3~="A"] .cp3f-A { display: none; }
+.ha-schema.live #cluster[data-sync3~="A"] .cp3-A { stroke: var(--warn); stroke-dasharray: 5 4; }
+.ha-schema.live #cluster[data-cp3~="B"] .cp3-B { stroke: var(--ko); stroke-dasharray: 5 4; stroke-width: 1.5; }
+.ha-schema.live #cluster[data-cp3~="B"] .cp3f-B { display: none; }
+.ha-schema.live #cluster[data-sync3~="B"] .cp3-B { stroke: var(--warn); stroke-dasharray: 5 4; }
+.ha-schema.live #cluster[data-cp3~="C"] .cp3-C { stroke: var(--ko); stroke-dasharray: 5 4; stroke-width: 1.5; }
+.ha-schema.live #cluster[data-cp3~="C"] .cp3f-C { display: none; }
+.ha-schema.live #cluster[data-sync3~="C"] .cp3-C { stroke: var(--warn); stroke-dasharray: 5 4; }
+.ha-schema.live #cluster .srv3 .boite { stroke: var(--boite-bord); stroke-dasharray: none; }
+.ha-schema.live #cluster .srv3 .att { opacity: 1; }
+.ha-schema.live #cluster[data-s3~="a-maint"] .srv3-a .boite, .ha-schema.live #setup[data-s3~="a-maint"] .nd3-a { stroke: var(--warn); stroke-dasharray: 4 3; }
+.ha-schema.live #cluster[data-s3~="a-panne"] .srv3-a .boite, .ha-schema.live #setup[data-s3~="a-panne"] .nd3-a { stroke: var(--ko); stroke-dasharray: 4 3; }
+.ha-schema.live #cluster[data-s3~="a-panne"] .srv3-a .att { opacity: .45; }
+.ha-schema.live #cluster[data-s3~="b-maint"] .srv3-b .boite, .ha-schema.live #setup[data-s3~="b-maint"] .nd3-b { stroke: var(--warn); stroke-dasharray: 4 3; }
+.ha-schema.live #cluster[data-s3~="b-panne"] .srv3-b .boite, .ha-schema.live #setup[data-s3~="b-panne"] .nd3-b { stroke: var(--ko); stroke-dasharray: 4 3; }
+.ha-schema.live #cluster[data-s3~="b-panne"] .srv3-b .att { opacity: .45; }
+.ha-schema.live #cluster[data-s3~="c-maint"] .srv3-c .boite, .ha-schema.live #setup[data-s3~="c-maint"] .nd3-c { stroke: var(--warn); stroke-dasharray: 4 3; }
+.ha-schema.live #cluster[data-s3~="c-panne"] .srv3-c .boite, .ha-schema.live #setup[data-s3~="c-panne"] .nd3-c { stroke: var(--ko); stroke-dasharray: 4 3; }
+.ha-schema.live #cluster[data-s3~="c-panne"] .srv3-c .att { opacity: .45; }
+.ha-schema.live #setup[data-down3~="mg-a"] .lk3-mg-a { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down3~="mg-b"] .lk3-mg-b { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down3~="mg-c"] .lk3-mg-c { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down3~="rp-a"] .lk3-rp-a { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down3~="rp-b"] .lk3-rp-b { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down3~="rp-c"] .lk3-rp-c { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down3~="st-a"] .lk3-st-a { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down3~="st-b"] .lk3-st-b { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down3~="st-c"] .lk3-st-c { stroke: var(--ko); stroke-width: 1.75; stroke-dasharray: 5 4; }
+.ha-schema.live #setup[data-down3~="rp-a"] .lk3f-rp-a { display: none; }
+.ha-schema.live #setup[data-down3~="rp-a"] .jonction.lk3-rp-a { fill: var(--ko); stroke: none; }
+.ha-schema.live #setup[data-down3~="rp-b"] .jonction.lk3-rp-b { fill: var(--ko); stroke: none; }
+.ha-schema.live #setup[data-down3~="rp-c"] .jonction.lk3-rp-c { fill: var(--ko); stroke: none; }
+.ha-schema.live #setup[data-down3~="rp-b"] .lk3f-rp-b { display: none; }
+.ha-schema.live #setup[data-down3~="rp-c"] .lk3f-rp-c { display: none; }

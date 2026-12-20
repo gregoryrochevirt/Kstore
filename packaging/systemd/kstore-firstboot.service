@@ -1,0 +1,13 @@
+[Unit]
+Description=kstore — secrets, certificat autosigné, code d'enrôlement (idempotent, à chaque démarrage)
+After=kstore-agent.service network-online.target
+Wants=kstore-agent.service network-online.target
+Before=kstore-api.service getty.target getty@tty1.service serial-getty@ttyAMA0.service serial-getty@ttyS0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/kstore-ctl firstboot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+Package: kstore
+Version: @VERSION@
+Architecture: all
+Maintainer: Gregory Roche <114733630+gregoryrochevirt@users.noreply.github.com>
+Section: admin
+Priority: optional
+Depends: python3 (>= 3.13), nftables, python3-fastapi, python3-uvicorn, python3-pydantic (>= 2), python3-jwt, python3-httpx,
+ python3-cryptography, python3-qrcode, python3-apt, python3-python-multipart, python3-rtslib-fb, targetcli-fb,
+ samba, samba-vfs-modules, smbclient, winbind, libnss-winbind, libpam-winbind, krb5-user, chrony,
+ nfs-kernel-server, lvm2, thin-provisioning-tools, xfsprogs, e2fsprogs, quota, acl, attr, mdadm,
+ smartmontools, nvme-cli, drbd-utils, iputils-arping, cloud-guest-utils, openssl, util-linux, systemd, netplan.io, systemd-resolved, rsyslog, iproute2,
+ rsyslog-gnutls
+Recommends: zfsutils-linux, zfs-dkms, linux-headers-amd64 | linux-headers-arm64, open-vm-tools, lm-sensors
+Conflicts: unattended-upgrades, samba-ad-dc
+Description: kstore — OS de stockage (NFS, SMB, iSCSI, NVMe/TCP) administré par interface web
+ Moteur root minimal derrière une API locale, interface web HTTPS sans privilège (FastAPI + SPA),
+ cycle état désiré → plan → apply avec retour arrière automatique, snapshots planifiés, jonction AD,
+ authentification Keycloak OIDC et compte admin local de secours avec TOTP. Base : Debian 13 « trixie ».
+ Aucune mise à jour automatique : les paquets se mettent à jour depuis la page Mises à jour de l'interface.
