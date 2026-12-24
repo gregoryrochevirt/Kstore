@@ -5,6 +5,8 @@ le moteur a relevé. `smart_brief()` réduit la sortie JSON de `smartctl -j -a` 
 """
 from __future__ import annotations
 
+import time
+
 SEUIL_ALERTE = 80     # % d'occupation : avertissement
 SEUIL_CRITIQUE = 90   # % d'occupation : critique
 
@@ -109,7 +111,8 @@ def usages(i: dict, roles: dict, ha: dict) -> list[str]:
 
 
 def digest(obs: dict, disks: list, smart: dict, desired: dict, host: dict, network: dict, updates: dict,
-           directory: dict, sessions: dict, activity: list, revision: dict | None, version: str, ha: dict | None = None) -> dict:
+           directory: dict, sessions: dict, activity: list, revision: dict | None, version: str, ha: dict | None = None,
+           agregat: dict | None = None) -> dict:
     """Synthèse du tableau de bord. `smart` : {chemin du disque: sortie smartctl -j} (disques physiques seulement)."""
     storage = obs.get('storage') or {}
     alerts: list[dict] = []
@@ -239,6 +242,7 @@ def digest(obs: dict, disks: list, smart: dict, desired: dict, host: dict, netwo
                            'text': f"Température {t.get('sensor')} : {c:.0f} °C"})
 
     ordre = {'danger': 0, 'warn': 1, 'info': 2}
+    alerts += alertes_agregat(agregat)
     alerts.sort(key=lambda a: ordre.get(a['level'], 3))
     return {
         'version': version,
@@ -263,3 +267,31 @@ def digest(obs: dict, disks: list, smart: dict, desired: dict, host: dict, netwo
         'activity': activity,
         'alerts': alerts,
     }
+
+
+def alertes_agregat(agg: dict | None) -> list[dict]:
+    """Agrégation de capacité : un membre perdu est une alerte grave (usage simple : données de l'agrégat
+    indisponibles ; usage ha : copie locale perdue, le service passe par l'autre tête)."""
+    head = (agg or {}).get('head') or {}
+    out = []
+    for m in head.get('members') or []:
+        if m.get('state') != 'perdu':
+            continue
+        depuis = time.strftime('%H:%M:%S', time.localtime(m['lost_since'])) if m.get('lost_since') else '?'
+        suite = ('copie locale perdue, le service passe par l\'autre tête' if head.get('usage') == 'ha'
+                 else 'données de l\'agrégat indisponibles')
+        out.append({'level': 'danger', 'section': 'agregat',
+                    'text': f"Agrégat : membre {m['name']} ({m.get('address')}) injoignable depuis {depuis} — {suite}"})
+    # usage ha : l'état DRBD dit aussi ce qui se passe chez l'autre tête (perte d'un de SES membres, banc 23:29 :
+    # l'actif servait seul sans aucune alerte)
+    h = head.get('ha') or {}
+    d = h.get('drbd') or {}
+    if d.get('up') and d.get('disk') == 'UpToDate' and (d.get('peer_disk') in ('Diskless', 'Failed')
+                                                        or h.get('peer_agregat_ok') is False):
+        out.append({'level': 'danger', 'section': 'agregat',
+                    'text': 'Agrégat : l\'autre tête a perdu sa copie (membre de son agrégat injoignable) — '
+                            'plus de redondance, données servies par ce nœud seul'})
+    elif d.get('up') and d.get('disk') in ('Diskless', 'Failed') and not head.get('lost'):
+        out.append({'level': 'danger', 'section': 'agregat',
+                    'text': 'Agrégat : copie locale détachée, rattachement automatique dès que les membres répondent'})
+    return out

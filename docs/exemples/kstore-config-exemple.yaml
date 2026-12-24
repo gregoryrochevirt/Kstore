@@ -1,0 +1,47 @@
+# Exemple de fichier de configuration kstore (format kstore-config, version 1).
+# Schéma : docs/kstore-config.schema.json. Appli pour le créer : kstore-config (tools/kstore-config).
+# Fichier « complet » : nom d'hôte + réseau + compte admin → l'ISO installe sans aucune question.
+format: kstore-config
+version: 1
+meta:
+  comment: exemple — NAS de test, IP fixe sur VLAN 10
+install:
+  language: fr
+  keyboard: fr
+  disks: []            # vide : le plus petit disque ; deux disques + mirror: true pour un miroir RAID 1
+  mirror: false
+system:
+  hostname: kstore-exemple
+  timezone: Europe/Paris
+  ntp: [0.debian.pool.ntp.org, 1.debian.pool.ntp.org]
+network:
+  management:
+    interface: ens192
+    mode: static
+    address: 192.0.2.20/24
+    gateway: 192.0.2.254
+    dns: [192.0.2.1]
+    search: [exemple.lan]
+    vlan: 10
+admin:
+  username: kstore-admin
+  # hash scrypt du mot de passe (kstore-config hash-password) ; ici celui de « motdepasse-exemple »
+  password_hash: scrypt$15$8$1$a3N0b3JlLWV4ZW1wbGUtMQ==$tGuFVduF+BMkrmiGYTVWjQmtAYJVh4cd2lRQyknkY3M=
+directory:
+  oidc:
+    enabled: false
+    issuer: https://sso.exemple.lan/realms/exemple
+    client_id: kstore
+    roles:
+      admin: [dl-stockage-fc]
+      operator: [dl-stockage-rw]
+      reader: [dl-stockage-ro]
+storage:
+  zpools: []
+  volume_groups: []
+  volumes: []
+  services:
+    - {name: nfs, enabled: true}
+    - {name: smb, enabled: true}
+options:
+  wipe_disks: false

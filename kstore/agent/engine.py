@@ -16,7 +16,7 @@ import time
 import traceback
 
 from ..schema import DesiredState
-from . import block, ha, identity, network, shares, storage, system
+from . import alertes, block, ha, identity, maintenance, network, repl, s3, shares, storage, system
 from .plan import PlanError, Unit, plan_hash, sort_units
 from .sysrun import log, read, write_atomic
 
@@ -42,19 +42,24 @@ def build_plan(desired: DesiredState, secrets: dict | None = None) -> list[Unit]
     # sans HA : tout l'état
     held = ha.detenues() if ha.multi() else None
     obs = ha.masquer_non_detenues(storage.observe(), held, desired)
-    desired = ha.part_locale(desired, held)
+    desired = maintenance.ajuster_desire(ha.part_locale(desired, held))
     dks = storage.disks()
     units: list[Unit] = []
     units += identity.plan(desired, secrets)
     units += storage.plan(desired, obs, dks)
     units += storage.plan_quotas(desired, ha.part_locale(applied(), held))
+    units += storage.plan_user_quotas(desired, ha.part_locale(applied(), held))
     units += storage.plan_snapshot_timers(desired)
+    units += storage.plan_storage_jobs(desired)
     units += shares.plan_nfs(desired)
     units += shares.plan_smb(desired)
     units += block.plan_iscsi(desired)
     units += block.plan_nvme(desired)
+    units += s3.plan(desired)
+    units += repl.plan(desired)
     units += system.plan_services(desired)
     units += system.plan_syslog(desired)
+    units += alertes.plan(desired)
     return sort_units(units)
 
 
@@ -139,7 +144,7 @@ def apply(desired: DesiredState, expected_hash: str, confirm: list[str], secrets
             return {'result': 'rolled_back', 'error': str(e), 'trace': tb, 'done': journal,
                     'undone': defaites, 'undo_failed': echecs, 'duration': round(time.time() - t0, 1)}
         os.makedirs(os.path.dirname(APPLIED), exist_ok=True)
-        write_atomic(APPLIED, desired.model_dump_json(indent=1), 0o600)
+        write_atomic(APPLIED, maintenance.ajuster_desire(desired).model_dump_json(indent=1), 0o600)
         log(f'appliqué par {actor} : {len(units)} unité(s)')
         ha.INCOMPLETES.clear()      # actif / actif : reprise menée à bout, l'annonce peut reposer les adresses
         return {'result': 'applied', 'done': journal, 'duration': round(time.time() - t0, 1), 'hash': h}
@@ -167,6 +172,14 @@ def snapshot_run(policy: str) -> dict:
     return {'snapshot': sid}
 
 
+def recycle_purge() -> dict:
+    """Purge des corbeilles SMB (minuterie quotidienne kstore-recycle.timer) ; nœud passif HA : rien (volumes non
+    montés ici)."""
+    if ha.role() == 'passive' and not ha.multi():
+        return {'passif': True}
+    return shares.recycle_purge(ha.part_locale(applied(), ha.detenues() if ha.multi() else None))
+
+
 def startup():
     st = applied()
     try:
@@ -178,11 +191,27 @@ def startup():
     except Exception as e:
         log(f'reprise réseau : {e}')
     try:
+        # agrégation : sessions iSCSI des membres et groupes activés avant la ressource DRBD (usage ha) ou les montages
+        from . import agregat
+        agregat.startup()
+    except Exception as e:
+        log(f'agrégation : {e}')
+    try:
         ha.startup()
     except Exception as e:
         log(f'haute disponibilité : {e}')
+    try:
+        maintenance.startup()       # suivi des assistants de disques et des tâches planifiées (reprise au démarrage)
+    except Exception as e:
+        log(f'suivi du stockage : {e}')
+    try:
+        alertes.demarrer()       # relevé des problèmes toutes les 60 s, e-mails d'alerte (kstore/agent/alertes.py)
+    except Exception as e:
+        log(f'alertes : {e}')
     if ha.role() != 'passive':
         threading.Thread(target=_heal_block, daemon=True, name='heal-block').start()
+    from . import agregat
+    threading.Thread(target=agregat.surveiller, daemon=True, name='agregat').start()
 
 
 def _heal_block():

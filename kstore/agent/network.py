@@ -42,7 +42,24 @@ PORTS = {   # service → (tcp, udp)
     'smb': ([445], []),
     'iscsi': ([3260], []),
     'nvme': ([4420], []),
+    's3': ([9000], []),          # port réel lu dans la configuration de la passerelle (_ports)
+    'repl': ([2222], []),        # réception des réplications (SSH dédié), port réel lu dans sa configuration
 }
+
+
+def _ports(service: str) -> tuple[list[int], list[int]]:
+    """Ports d'un service du pare-feu ; S3 et réception des réplications : ports réglés dans leur configuration."""
+    tcp, udp = PORTS[service]
+    try:
+        if service == 's3':
+            port = json.loads(read('/etc/kstore/s3/config.json', 'null') or 'null')
+            return ([int(port['port'])] if port else tcp), udp
+        if service == 'repl':
+            m = re.search(r'^Port (\d+)$', read('/etc/kstore/repl/sshd_config', '') or '', re.M)
+            return ([int(m.group(1))] if m else tcp), udp
+    except (ValueError, KeyError, TypeError):
+        pass
+    return tcp, udp
 
 
 # --------------------------------------------------------------------------------------------- relevé
@@ -319,7 +336,7 @@ def nft_conf(fw: dict | None) -> str:
           '    ct state established,related accept', '    ct state invalid drop',
           '    meta l4proto { icmp, ipv6-icmp } accept', '    udp dport { 67, 68, 546, 547 } accept']
     for r in fw['rules']:
-        tcp, udp = PORTS[r['service']]
+        tcp, udp = _ports(r['service'])
         conds = []
         if r['interfaces']:
             conds.append('iifname { ' + ', '.join(f'"{i}"' for i in r['interfaces']) + ' }')
@@ -646,6 +663,58 @@ def confirm() -> dict:
         if os.path.isdir('/etc/cloud/cloud.cfg.d'):
             write_atomic('/etc/cloud/cloud.cfg.d/99-kstore-network.cfg', 'network: {config: disabled}\n')
         return p['config']
+
+
+def direct(cfg: dict, actor: str) -> dict:
+    """Premier démarrage (fichier de configuration, kstore-ctl firstboot) : applique un document réseau complet sans
+    essai à confirmer (personne n'est connecté pour confirmer). Mêmes contrôles que l'essai (validation, netplan
+    generate dans une racine de test, nft -c) ; en cas d'échec de netplan apply, retour aux fichiers précédents."""
+    c = validate(cfg)
+    yaml, nft = netplan_yaml(c), nft_conf(c['firewall'])
+    with _lock:
+        if read(NET_PENDING):
+            raise PlanError('un essai réseau est en cours : confirmez-le ou annulez-le d\'abord')
+        tmpdir = '/run/kstore/netplan-test'
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        os.makedirs(f'{tmpdir}/etc/netplan')
+        write_atomic(f'{tmpdir}/etc/netplan/90-kstore.yaml', yaml, 0o600)
+        try:
+            run(['netplan', 'generate', '--root-dir', tmpdir])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        write_atomic('/run/kstore/nft-test.conf', nft, 0o600)
+        run(['nft', '-c', '-f', '/run/kstore/nft-test.conf'])
+        avant = {f: read(f) for f in glob.glob(f'{NETPLAN_DIR}/*.yaml')}
+        nft_avant, env_avant = read(NFT_FILE), read(API_ENV)
+        log(f'réseau : configuration du fichier appliquée directement par {actor}')
+        try:
+            for f in avant:
+                if f != NETPLAN_FILE:
+                    os.unlink(f)
+            write_atomic(NETPLAN_FILE, yaml, 0o600)
+            os.makedirs(os.path.dirname(NFT_FILE), exist_ok=True)
+            write_atomic(NFT_FILE, nft, 0o600)
+            write_atomic(API_ENV, f"KSTORE_BIND={c['web_listen'] or '0.0.0.0'}\n", 0o644)
+            run(['netplan', 'apply'], timeout=120)
+            _fw_apply()
+        except Exception:
+            for f in glob.glob(f'{NETPLAN_DIR}/*.yaml'):
+                os.unlink(f)
+            for f, t in avant.items():
+                write_atomic(f, t, 0o600)
+            for f, t in ((NFT_FILE, nft_avant), (API_ENV, env_avant)):
+                if t is None:
+                    if os.path.exists(f):
+                        os.unlink(f)
+                else:
+                    write_atomic(f, t, 0o600 if f == NFT_FILE else 0o644)
+            run(['netplan', 'apply'], check=False, timeout=120)
+            _fw_apply()
+            raise
+        write_atomic(NET_CONFIG, json.dumps(c, indent=1))
+        if os.path.isdir('/etc/cloud/cloud.cfg.d'):
+            write_atomic('/etc/cloud/cloud.cfg.d/99-kstore-network.cfg', 'network: {config: disabled}\n')
+    return c
 
 
 def resume():

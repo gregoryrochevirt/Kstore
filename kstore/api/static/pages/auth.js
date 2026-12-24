@@ -75,6 +75,7 @@
       }
 
       function e0() {
+        if (K.setup.pending_admin) return e0fichier();
         const code = K.input({ autocomplete: 'off', spellcheck: 'false', class: 'input code-input', 'aria-label': 'code d\'enrôlement' });
         cadre('Code d\'enrôlement', 'Ce code prouve que vous avez accès à la console de la machine.', h('form', { class: 'form', onsubmit: async (e) => {
           e.preventDefault();
@@ -84,7 +85,19 @@
         h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Continuer', K.icon('chevron-right')))));
       }
 
+      function e0fichier() {
+        // compte admin défini par le fichier de configuration (1.7.0) : identifiant + mot de passe du fichier
+        const user = K.input({ value: K.setup.pending_admin, autocomplete: 'username' });
+        const pw = K.input({ type: 'password', autocomplete: 'current-password' });
+        cadre('Compte défini par le fichier de configuration', 'Le fichier de configuration a créé le compte admin de secours : saisir son identifiant et son mot de passe, puis enrôler le code TOTP.', h('form', { class: 'form', onsubmit: async (e) => {
+          e.preventDefault();
+          try { session = await K.api('POST', '/api/setup/start', { username: user.value.trim(), password: pw.value }, { noAuthRedirect: true }); etape = 1; e1(); } catch (er) { K.err(er); }
+        } }, K.row(K.field('Identifiant', user), K.field('Mot de passe', pw, 'celui choisi à l\'installation ou dans le fichier')),
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Continuer', K.icon('chevron-right')))));
+      }
+
       function e1() {
+        if (session.pending) return e1fichier();
         const qr = h('div', { class: 'qr' });
         if (session.qr_svg) {
           const doc = new DOMParser().parseFromString(session.qr_svg, 'image/svg+xml');
@@ -116,6 +129,29 @@
         K.row(K.field('Identifiant', user), K.field('Code TOTP affiché par l\'application', totp)),
         K.row(K.field('Mot de passe', pw, '12 caractères minimum'), K.field('Confirmation', pw2)),
         h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, K.icon('shield-check'), 'Créer le compte'))));
+      }
+
+      function e1fichier() {
+        const qr = h('div', { class: 'qr' });
+        if (session.qr_svg) {
+          const svg = new DOMParser().parseFromString(session.qr_svg, 'image/svg+xml').documentElement;
+          if (svg && svg.nodeName.toLowerCase() === 'svg') { svg.querySelectorAll('script, foreignObject').forEach((n) => n.remove()); qr.append(document.importNode(svg, true)); }
+        }
+        const totp = K.input({ inputmode: 'numeric', maxlength: 6, autocomplete: 'one-time-code', class: 'input mono' });
+        cadre('Double authentification', 'Scanner le QR code avec l\'application TOTP, puis saisir le code affiché.', h('form', { class: 'form', onsubmit: async (e) => {
+          e.preventDefault();
+          try {
+            await K.api('POST', '/api/setup/finish', { setup_token: session.setup_token, totp: totp.value.trim() }, { noAuthRedirect: true });
+            K.setup = await K.get('/api/setup/status');
+            K.me = await K.get('/api/me');
+            etape = 2; e2();
+          } catch (er) { K.err(er); }
+        } },
+        h('div', { class: 'form-row' }, h('div', {}, session.qr_svg ? qr : null),
+          h('div', { class: 'form' }, K.field('Compte', h('code', {}, session.username)),
+            K.field('Secret TOTP', h('code', {}, session.totp_secret), 'À saisir dans l\'application si le QR code ne peut pas être scanné.'),
+            K.field('Code TOTP affiché par l\'application', totp))),
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, K.icon('shield-check'), 'Activer le compte'))));
       }
 
       async function e2() {

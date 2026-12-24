@@ -3,6 +3,7 @@ set -e
 # .pyc générés à l'exécution : retirés avant que dpkg ne remplace ou supprime les fichiers (mise à jour, retrait)
 find /usr/lib/python3/dist-packages/kstore -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
 if [ "$1" = remove ]; then
+  systemctl disable --now kstore-recycle.timer kstore-s3.service kstore-repl-sshd.service >/dev/null 2>&1 || true
   systemctl disable --now kstore-hw.service kstore-witness.service kstore-ha.service kstore-drbd-arret.service kstore-api.service kstore-firstboot.service kstore-agent.service >/dev/null 2>&1 || true
 fi
 exit 0

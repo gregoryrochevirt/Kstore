@@ -29,11 +29,24 @@ arrière automatique en cas d'échec.
 **Stockage**
 - Disques avec santé SMART, LVM (pools fins), ext4 / XFS, RAID mdadm, ZFS (DKMS, dépôt contrib de Debian).
 - Snapshots planifiés avec rétention (LVM fin ou ZFS), exposables en « Versions précédentes » Windows.
-- Quotas projet ext4 / XFS.
+- Quotas : limite et réservation des datasets ZFS, quotas de dossiers, quotas par utilisateur (ZFS, ext4, XFS).
+- Compression et déduplication par volume : ZFS (lz4, zstd) ou LVM avec VDO.
+- JBOD (LVM étalé, ZFS sans redondance ou mergerfs), disques de secours (RAID et ZFS), cache SSD (cache et journal
+  ZFS, lvmcache).
+- Assistants pour **remplacer un disque** et **agrandir avec des disques plus gros** un par un ; vérifications RAID,
+  scrubs ZFS et tests SMART longs planifiés, avec historique.
+- **Agrégation de capacité** : un nœud tête réunit ses disques et ceux exportés en iSCSI par des nœuds membres et les
+  sert sur une seule adresse ; deux agrégats peuvent former un cluster actif / passif.
 
 **Partages**
 - Exports NFS v3 / v4.2, partages SMB avec ACL POSIX (comptes locaux ou groupes AD), cibles iSCSI (LIO, CHAP et
   CHAP mutuel), sous-systèmes NVMe-over-TCP.
+- Corbeille SMB par partage (rétention, exclusions, taille maximale) et « Versions précédentes » Windows à partir des
+  snapshots.
+- Passerelle de **stockage objet compatible S3** en HTTPS (bucket = dossier d'un volume, clés limitées à certains
+  buckets ou en lecture seule).
+- **Réplication hors site** vers un autre kstore : planifiée, incrémentale (envoi ZFS ou snapshot + rsync), reprise
+  après coupure, par un SSH dédié et restreint, avec rétention et limite de débit.
 
 **Identités et accès**
 - Utilisateurs et groupes locaux, jonction Active Directory (winbind), connexion Keycloak / OpenID Connect facultative
@@ -47,10 +60,18 @@ arrière automatique en cas d'échec.
 - Les changements réseau (bonds, VLAN, MTU, IPv6, routes statiques, DNS, pare-feu nftables) sont d'abord essayés,
   puis défaits automatiquement après 120 s sans confirmation.
 - Sauvegarde / restauration chiffrée de toute la configuration.
+- **Fichier de configuration** (YAML ou JSON, schéma JSON publié) : exporter toute la configuration, l'importer avec
+  les différences section par section, ou laisser une machine neuve se configurer seule au premier démarrage (clé USB
+  / CD, URL, propriétés de la VM). Les secrets ne sont jamais en clair. L'appli autonome **kstore-config** (Windows
+  x64 et Linux, hors ligne) crée et vérifie ces fichiers avec exactement les mêmes règles.
 
 **Haute disponibilité**
 - **Actif / passif** : deux nœuds, réplication bloc synchrone (DRBD, protocole C), adresse de stockage flottante,
-  bascule automatique après 10 s, mode maintenance avec bascule propre, remplacement d'un nœud perdu.
+  bascule automatique après 10 s, remplacement d'un nœud perdu.
+- **Mode maintenance par étapes** : bascule, puis coupure propre de la réplication, puis du lien HA (l'autre nœud
+  continue sans alerte) ; à la sortie, lien HA d'abord, puis resynchronisation, et seulement ensuite remise en service
+  du nœud. Un cluster entier peut aussi être arrêté et remis en service proprement. Réglages DRBD ajustables et gardés
+  au redémarrage.
 - **Actif / actif avec témoin** : chaque nœud sert sa moitié des données (adresses A et B) et reprend l'autre si son
   pair tombe ; un petit nœud témoin départage.
 - **3 nœuds sans témoin** : trois ressources répliquées en anneau, quorum 2 sur 3.
@@ -64,6 +85,12 @@ arrière automatique en cas d'échec.
   Une installation neuve interroge les releases GitHub publiques de ce dépôt (sans jeton) ; un projet GitLab,
   n'importe quel serveur HTTP ou un `.deb` envoyé à la main peuvent la remplacer.
 - Page Journaux : paquet de logs de support téléchargeable et envoi vers un serveur syslog distant (UDP, TCP ou TLS).
+- **Alertes par e-mail** (relais SMTP, Gmail avec mot de passe d'application, Microsoft 365 / Outlook.com en
+  OAuth 2.0) : un e-mail par problème, rappels, e-mail « résolu », et rapport programmé quotidien ou hebdomadaire.
+  **Métriques Prometheus** sur `/metrics` (protégées par jeton).
+- **Édition clé USB** : système en lecture seule qui tourne en RAM, configuration écrite seulement quand elle change
+  (environ 2 Mo par heure mesurés), images système A/B avec retour automatique à l'ancienne si une mise à jour ne
+  démarre pas.
 - **QNAP TS-x59 Pro / Pro+** : écran LCD et boutons de façade, voyants d'état et des baies, ventilateur piloté par
   les températures du processeur, de la carte et des disques, bip sur alerte grave. Sur toute autre machine ce service
   reste inactif.
@@ -76,15 +103,20 @@ contrôler avec `SHA256SUMS` (`sha256sum -c SHA256SUMS --ignore-missing`).
 
 | Fichier | Usage |
 |---|---|
-| `kstore-X.Y.Z-amd64.iso` | Installation entièrement automatique sur machine physique ou VM (Debian 13 netinst + preseed). |
+| `kstore-X.Y.Z-amd64.iso` | Installation sur machine physique ou VM (Debian 13 netinst) : assistant, fichier de configuration ou entièrement automatique. |
 | `kstore-X.Y.Z.ova` | Machine virtuelle prête à l'emploi (construite et testée sur VMware vSphere). |
 | `kstore_X.Y.Z_all.deb` | Paquet pour un Debian 13 existant ; sert aussi aux mises à jour. |
+| `kstore-X.Y.Z-usb-amd64.img.xz` | Image pour clé USB (8 Go ou plus), BIOS et UEFI. |
+| `kstore-config-X.Y.Z-linux-amd64`, `kstore-config-X.Y.Z-windows-x64.exe` | Éditeur autonome du fichier de configuration. |
 
 ### ISO
 
-> ⚠️ L'installateur ne pose **aucune question** : il efface le **plus petit disque** de la machine et y installe
-> Debian 13 + kstore (LVM, GPT, UEFI ou BIOS). Les disques de données s'ajoutent ensuite (ou restent intacts : seul
-> le plus petit disque est utilisé).
+L'entrée de démarrage par défaut est un **assistant d'installation** (langue, clavier, fuseau, disque système avec
+miroir RAID 1 en option, réseau de management en DHCP / IP fixe / VLAN, nom, mot de passe admin, fichier de
+configuration facultatif) ; avec un fichier de configuration complet, il ne pose aucune question.
+
+> ⚠️ L'entrée **automatique** ne pose **aucune question** : elle efface le **plus petit disque** de la machine et y
+> installe Debian 13 + kstore (LVM, GPT, UEFI ou BIOS).
 
 1. Démarrer la machine sur l'ISO (réseau DHCP avec accès Internet à `deb.debian.org`, qui fournit les paquets, ZFS
    compris). Le Secure Boot doit être désactivé (module ZFS non signé).

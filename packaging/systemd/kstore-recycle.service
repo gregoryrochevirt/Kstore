@@ -1,0 +1,8 @@
+[Unit]
+Description=kstore : purge des corbeilles SMB (rétention par partage)
+After=kstore-agent.service
+Requires=kstore-agent.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/kstore-ctl recycle-purge

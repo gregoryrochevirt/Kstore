@@ -29,11 +29,23 @@ rollback if something fails.
 **Storage**
 - Disks with SMART health, LVM (thin pools), ext4 / XFS, mdadm RAID, ZFS (DKMS, from Debian contrib).
 - Scheduled snapshots with retention (LVM thin or ZFS), optionally exposed as Windows "Previous Versions".
-- Project quotas on ext4 / XFS.
+- Quotas: ZFS dataset limits and reservations, folder quotas, per-user quotas (ZFS, ext4, XFS).
+- Compression and deduplication per volume: ZFS (lz4, zstd) or LVM with VDO.
+- JBOD (spanned LVM, ZFS without redundancy, or mergerfs), hot spares (RAID and ZFS), SSD cache (ZFS cache/log,
+  lvmcache).
+- Wizards to **replace a disk** and to **grow an array with bigger disks** one by one; scheduled RAID checks, ZFS
+  scrubs and long SMART tests with history.
+- **Capacity aggregation**: a head node pools its own disks with disks exported in iSCSI by member nodes and serves
+  them on one address; two aggregates can form an active / passive cluster.
 
 **Shares**
 - NFS v3 / v4.2 exports, SMB shares with POSIX ACLs (local users or AD groups), iSCSI targets (LIO, CHAP and
   mutual CHAP), NVMe-over-TCP subsystems.
+- SMB recycle bin per share (retention, exclusions, size limit) and Windows "Previous Versions" from snapshots.
+- **S3-compatible object storage** gateway over HTTPS (buckets = folders of a volume, per-key bucket and read-only
+  limits).
+- **Off-site replication** to another kstore: scheduled, incremental (ZFS send or snapshot + rsync), resumable,
+  over a dedicated restricted SSH, with retention and bandwidth limit.
 
 **Identities and access**
 - Local users and groups, Active Directory join (winbind), optional Keycloak / OpenID Connect sign-in with group →
@@ -47,10 +59,18 @@ rollback if something fails.
 - Network changes (bonds, VLANs, MTU, IPv6, static routes, DNS, nftables firewall) are tried first and rolled back
   automatically after 120 s unless you confirm them.
 - Encrypted backup / restore of the whole configuration.
+- **Configuration file** (YAML or JSON, published JSON schema): export the whole configuration, import it with a
+  per-section diff, or let a new machine configure itself on first boot (USB key / CD, URL, VM properties).
+  Secrets are never in clear text. The standalone **kstore-config** app (Windows x64 and Linux, offline) creates and
+  checks these files with exactly the same rules.
 
 **High availability**
 - **Active / passive**: two nodes, synchronous block replication (DRBD, protocol C), floating storage address,
-  automatic failover after 10 s, maintenance mode with a clean switchover, replacement of a lost node.
+  automatic failover after 10 s, replacement of a lost node.
+- **Step-by-step maintenance mode**: switchover, then clean stop of the replication, then of the HA link (the
+  other node keeps serving without alerts); on exit, HA link first, then resynchronisation, and only then the node
+  is back in service. A whole cluster can also be stopped and restarted cleanly. DRBD tuning is adjustable and
+  survives reboots.
 - **Active / active with witness**: each node serves its own half of the data (addresses A and B) and takes over
   the other half if its peer fails; a small witness node breaks ties.
 - **3 nodes without witness**: three replicated resources in a ring, 2-out-of-3 quorum.
@@ -64,6 +84,11 @@ rollback if something fails.
   New installations check the public GitHub releases of this repository (no token needed); a GitLab project, any
   HTTP server or a manually uploaded `.deb` can be used instead.
 - Logs page: downloadable support bundle and forwarding to a remote syslog server (UDP, TCP or TLS).
+- **E-mail alerts** (SMTP relay, Gmail app password, Microsoft 365 / Outlook.com with OAuth 2.0): one e-mail per
+  problem, reminders, "resolved" e-mail, and a scheduled daily or weekly report. **Prometheus metrics** on
+  `/metrics` (token protected).
+- **USB key edition**: read-only system running in RAM, configuration written only when it changes (about 2 MB per
+  hour measured), A/B system images with automatic return to the previous one if an update does not boot.
 - **QNAP TS-x59 Pro / Pro+** support: front LCD and buttons, status and bay LEDs, fan control from CPU / board / disk
   temperatures, buzzer on critical alerts. On any other machine this service stays inactive.
 - Web interface in **English and French** (per-user choice, browser language by default).
@@ -75,15 +100,20 @@ them against `SHA256SUMS` (`sha256sum -c SHA256SUMS --ignore-missing`).
 
 | File | Use |
 |---|---|
-| `kstore-X.Y.Z-amd64.iso` | Fully automatic installation on a physical machine or a VM (Debian 13 netinst + preseed). |
+| `kstore-X.Y.Z-amd64.iso` | Installation on a physical machine or a VM (Debian 13 netinst): wizard, configuration file or fully automatic. |
 | `kstore-X.Y.Z.ova` | Ready-made virtual machine (built and tested on VMware vSphere). |
 | `kstore_X.Y.Z_all.deb` | Package for an existing Debian 13 system; also used for updates. |
+| `kstore-X.Y.Z-usb-amd64.img.xz` | Image for a USB key (8 GB or more), BIOS and UEFI. |
+| `kstore-config-X.Y.Z-linux-amd64`, `kstore-config-X.Y.Z-windows-x64.exe` | Standalone configuration file editor. |
 
 ### ISO
 
-> ⚠️ The installer asks **no questions**: it erases the **smallest disk** of the machine and installs Debian 13 +
-> kstore on it (LVM, GPT, UEFI or BIOS). Add your data disks afterwards (or leave them untouched: only the smallest
-> disk is used).
+The default boot entry is an **installation wizard** (language, keyboard, time zone, system disk with optional
+RAID 1 mirror, management network with DHCP / static IP / VLAN, host name, admin password, optional configuration
+file); with a complete configuration file it asks no question at all.
+
+> ⚠️ The **automatic** boot entry asks **no questions**: it erases the **smallest disk** of the machine and installs
+> Debian 13 + kstore on it (LVM, GPT, UEFI or BIOS).
 
 1. Boot the machine on the ISO (DHCP network with Internet access to `deb.debian.org`, which provides the packages,
    ZFS included). Secure Boot must be disabled (the ZFS module is unsigned).

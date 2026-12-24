@@ -5,6 +5,18 @@ if [ "$1" = configure ]; then
   getent passwd kstore >/dev/null || adduser --system --ingroup kstore --home /var/lib/kstore --no-create-home \
     --shell /usr/sbin/nologin --gecos "kstore API" kstore
   install -d -m 0750 -o kstore -g kstore /var/lib/kstore
+  # passerelle S3 (kstore-s3gw) : compte sans privilège, propriétaire des dossiers des buckets
+  getent group kstore-s3 >/dev/null || addgroup --system kstore-s3
+  getent passwd kstore-s3 >/dev/null || adduser --system --ingroup kstore-s3 --home /nonexistent --no-create-home \
+    --shell /usr/sbin/nologin --gecos "kstore S3" kstore-s3
+  # réception des réplications : compte du service SSH dédié (clés des sources à commande forcée, aucun mot de passe ;
+  # « * » et non « ! » : sshd sans PAM refuse un compte verrouillé)
+  getent group kstore-repl >/dev/null || addgroup --system kstore-repl
+  getent passwd kstore-repl >/dev/null || adduser --system --ingroup kstore-repl --home /var/lib/kstore-repl \
+    --shell /bin/sh --gecos "kstore replication" kstore-repl
+  usermod -p '*' kstore-repl >/dev/null 2>&1 || true
+  install -d -m 0755 /etc/kstore/repl
+  chmod 0440 /etc/sudoers.d/kstore-repl 2>/dev/null || true
   install -d -m 0700 -o kstore -g kstore /var/lib/kstore/secrets
   install -d -m 0750 -o kstore -g kstore /var/lib/kstore/updates
   install -d -m 0700 /var/lib/kstore-agent /var/lib/kstore-agent/debs
@@ -49,6 +61,8 @@ SMB
     smbd.service nfs-server.service >/dev/null 2>&1 || true
   # emplacement « wants » corrigé en 1.0.2 (sysinit.target) : reenable remplace l'ancien lien multi-user
   systemctl reenable kstore-sshkeys.service >/dev/null 2>&1 || true
+  # purge quotidienne des corbeilles SMB (rétention par partage)
+  systemctl enable --now kstore-recycle.timer >/dev/null 2>&1 || true
   # DRBD déjà chargé (mise à jour d'un nœud HA) : envoi par copie tout de suite (voir /usr/lib/modprobe.d/kstore-drbd.conf)
   [ -w /sys/module/drbd/parameters/disable_sendpage ] && echo Y > /sys/module/drbd/parameters/disable_sendpage || true
   systemctl restart kstore-agent.service
@@ -59,6 +73,8 @@ SMB
   if [ -e /etc/kstore/ha.json ]; then systemctl enable kstore-ha.service kstore-drbd-arret.service >/dev/null 2>&1 || true; systemctl restart kstore-ha.service || true; systemctl start kstore-drbd-arret.service || true; fi
   if [ -e /etc/kstore/witness.json ]; then systemctl enable kstore-witness.service >/dev/null 2>&1 || true; systemctl restart kstore-witness.service || true; fi
   systemctl restart kstore-firstboot.service || true
+  # passerelle S3 et réception des réplications : relancées avec la nouvelle version si elles sont en service
+  systemctl try-restart kstore-s3.service kstore-repl-sshd.service >/dev/null 2>&1 || true
   systemctl restart kstore-api.service
   systemctl start smbd.service nfs-server.service rtslib-fb-targetctl.service >/dev/null 2>&1 || true
 fi

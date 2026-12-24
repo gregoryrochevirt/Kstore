@@ -7,7 +7,8 @@
   const ROLES = [['mgmt', 'administration'], ['storage', 'stockage'], ['replication', 'réplication']];
   const ROLE_LBL = { mgmt: 'administration', storage: 'stockage', replication: 'réplication', member: 'membre d\'agrégat' };
   const SERVICES = [['web', 'Interface web (443)', 'monitor'], ['ssh', 'SSH (22)', 'terminal'], ['smb', 'SMB (445)', 'folder-tree'],
-    ['nfs', 'NFS (111, 2049, 20048…)', 'folder-tree'], ['iscsi', 'iSCSI (3260)', 'target'], ['nvme', 'NVMe/TCP (4420)', 'zap']];
+    ['nfs', 'NFS (111, 2049, 20048…)', 'folder-tree'], ['iscsi', 'iSCSI (3260)', 'target'], ['nvme', 'NVMe/TCP (4420)', 'zap'],
+    ['s3', 'S3 (HTTPS, 9000 par défaut)', 'boxes'], ['repl', 'Réception des réplications (SSH, 2222 par défaut)', 'cloud-download']];
   const KIND_ICON = { ethernet: 'ethernet-port', bond: 'merge', vlan: 'tag', bridge: 'git-merge' };
   const KIND_LBL = { ethernet: 'Ethernet', bond: 'Bond', vlan: 'VLAN 802.1Q', bridge: 'Bridge' };
 

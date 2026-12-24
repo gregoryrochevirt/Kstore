@@ -1,0 +1,3593 @@
+{
+ "$defs": {
+  "AclEntry": {
+   "additionalProperties": false,
+   "properties": {
+    "principal": {
+     "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9.-]{0,14}\\\\)?[A-Za-z0-9_][A-Za-z0-9 _.-]{0,63}$",
+     "title": "Principal",
+     "type": "string"
+    },
+    "kind": {
+     "default": "group",
+     "enum": [
+      "group",
+      "user"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "perm": {
+     "enum": [
+      "full",
+      "change",
+      "read"
+     ],
+     "title": "Perm",
+     "type": "string"
+    }
+   },
+   "required": [
+    "principal",
+    "perm"
+   ],
+   "title": "AclEntry",
+   "type": "object"
+  },
+  "ActiveDirectory": {
+   "additionalProperties": false,
+   "properties": {
+    "realm": {
+     "maxLength": 200,
+     "pattern": "^[a-z0-9]([a-z0-9-]{0,62}\\.)+[a-z]{2,63}$",
+     "title": "Realm",
+     "type": "string"
+    },
+    "user": {
+     "anyOf": [
+      {
+       "pattern": "^[A-Za-z0-9._-]{1,64}(@[A-Za-z0-9.-]{1,200})?$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "User"
+    },
+    "ou": {
+     "anyOf": [
+      {
+       "pattern": "^[A-Za-z0-9 =,_.-]{1,250}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Ou"
+    }
+   },
+   "required": [
+    "realm"
+   ],
+   "title": "ActiveDirectory",
+   "type": "object"
+  },
+  "Admin": {
+   "additionalProperties": false,
+   "description": "Compte admin local de secours. Le TOTP est enrôlé à la première connexion (ou repris des secrets chiffrés).",
+   "properties": {
+    "username": {
+     "default": "kstore-admin",
+     "pattern": "^[a-z][a-z0-9_-]{2,31}$",
+     "title": "Username",
+     "type": "string"
+    },
+    "password_hash": {
+     "pattern": "^scrypt\\$15\\$8\\$1\\$[A-Za-z0-9+/]{22}==\\$[A-Za-z0-9+/]{43}=$",
+     "title": "Password Hash",
+     "type": "string"
+    }
+   },
+   "required": [
+    "password_hash"
+   ],
+   "title": "Admin",
+   "type": "object"
+  },
+  "Alertes": {
+   "additionalProperties": false,
+   "description": "Alertes immédiates (un e-mail par problème, rappel, « résolu ») et rapport programmé.",
+   "properties": {
+    "enabled": {
+     "default": true,
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "smtp": {
+     "$ref": "#/$defs/Smtp"
+    },
+    "recipients": {
+     "items": {
+      "$ref": "#/$defs/Destinataire"
+     },
+     "maxItems": 32,
+     "title": "Recipients",
+     "type": "array"
+    },
+    "lang": {
+     "default": "fr",
+     "enum": [
+      "fr",
+      "en"
+     ],
+     "title": "Lang",
+     "type": "string"
+    },
+    "volume_pct": {
+     "default": 85,
+     "maximum": 99,
+     "minimum": 50,
+     "title": "Volume Pct",
+     "type": "integer"
+    },
+    "cert_days": {
+     "default": 21,
+     "maximum": 365,
+     "minimum": 1,
+     "title": "Cert Days",
+     "type": "integer"
+    },
+    "reminder_hours": {
+     "default": 24,
+     "maximum": 720,
+     "minimum": 0,
+     "title": "Reminder Hours",
+     "type": "integer"
+    },
+    "resolved": {
+     "default": true,
+     "title": "Resolved",
+     "type": "boolean"
+    },
+    "report": {
+     "default": "daily",
+     "enum": [
+      "off",
+      "daily",
+      "weekly"
+     ],
+     "title": "Report",
+     "type": "string"
+    },
+    "report_at": {
+     "default": "08:00",
+     "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+     "title": "Report At",
+     "type": "string"
+    },
+    "report_weekday": {
+     "default": "Mon",
+     "enum": [
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat",
+      "Sun"
+     ],
+     "title": "Report Weekday",
+     "type": "string"
+    }
+   },
+   "required": [
+    "smtp"
+   ],
+   "title": "Alertes",
+   "type": "object"
+  },
+  "Console": {
+   "additionalProperties": false,
+   "description": "Compte console kstore-ops : appliqué à l'installation seulement (ISO).",
+   "properties": {
+    "password_hash": {
+     "anyOf": [
+      {
+       "pattern": "^\\$(?:6|y|5)\\$[./A-Za-z0-9$=,]{8,200}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Password Hash"
+    },
+    "ssh_keys": {
+     "items": {
+      "type": "string",
+      "pattern": "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\\.com) [A-Za-z0-9+/]+={0,3}( [ -~]{0,200})?$"
+     },
+     "maxItems": 16,
+     "title": "Ssh Keys",
+     "type": "array"
+    }
+   },
+   "title": "Console",
+   "type": "object"
+  },
+  "DesiredState": {
+   "additionalProperties": false,
+   "description": "Document complet de l'état désiré (une révision).",
+   "properties": {
+    "format": {
+     "const": 1,
+     "default": 1,
+     "title": "Format",
+     "type": "integer"
+    },
+    "raids": {
+     "items": {
+      "$ref": "#/$defs/RaidArray"
+     },
+     "title": "Raids",
+     "type": "array"
+    },
+    "zpools": {
+     "items": {
+      "$ref": "#/$defs/ZPool"
+     },
+     "title": "Zpools",
+     "type": "array"
+    },
+    "volume_groups": {
+     "items": {
+      "$ref": "#/$defs/VolumeGroup"
+     },
+     "title": "Volume Groups",
+     "type": "array"
+    },
+    "volumes": {
+     "items": {
+      "$ref": "#/$defs/Volume"
+     },
+     "title": "Volumes",
+     "type": "array"
+    },
+    "nfs_globals": {
+     "$ref": "#/$defs/NfsGlobals"
+    },
+    "nfs_exports": {
+     "items": {
+      "$ref": "#/$defs/NfsExport"
+     },
+     "title": "Nfs Exports",
+     "type": "array"
+    },
+    "smb_globals": {
+     "$ref": "#/$defs/SmbGlobals"
+    },
+    "smb_shares": {
+     "items": {
+      "$ref": "#/$defs/SmbShare"
+     },
+     "title": "Smb Shares",
+     "type": "array"
+    },
+    "iscsi_targets": {
+     "items": {
+      "$ref": "#/$defs/IscsiTarget"
+     },
+     "title": "Iscsi Targets",
+     "type": "array"
+    },
+    "nvme_subsystems": {
+     "items": {
+      "$ref": "#/$defs/NvmeSubsystem"
+     },
+     "title": "Nvme Subsystems",
+     "type": "array"
+    },
+    "groups": {
+     "items": {
+      "$ref": "#/$defs/LocalGroup"
+     },
+     "title": "Groups",
+     "type": "array"
+    },
+    "users": {
+     "items": {
+      "$ref": "#/$defs/LocalUser"
+     },
+     "title": "Users",
+     "type": "array"
+    },
+    "quotas": {
+     "items": {
+      "$ref": "#/$defs/Quota"
+     },
+     "title": "Quotas",
+     "type": "array"
+    },
+    "user_quotas": {
+     "items": {
+      "$ref": "#/$defs/UserQuota"
+     },
+     "title": "User Quotas",
+     "type": "array"
+    },
+    "storage_jobs": {
+     "items": {
+      "$ref": "#/$defs/StorageJob"
+     },
+     "title": "Storage Jobs",
+     "type": "array"
+    },
+    "snapshot_policies": {
+     "items": {
+      "$ref": "#/$defs/SnapshotPolicy"
+     },
+     "title": "Snapshot Policies",
+     "type": "array"
+    },
+    "services": {
+     "items": {
+      "$ref": "#/$defs/Service"
+     },
+     "title": "Services",
+     "type": "array"
+    },
+    "syslog": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Syslog"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "alerts": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Alertes"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "metrics": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Metriques"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "s3": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/S3Config"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "replications": {
+     "items": {
+      "$ref": "#/$defs/Replication"
+     },
+     "title": "Replications",
+     "type": "array"
+    },
+    "repl_recv": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ReplRecv"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "title": "DesiredState",
+   "type": "object"
+  },
+  "Destinataire": {
+   "additionalProperties": false,
+   "properties": {
+    "address": {
+     "maxLength": 254,
+     "pattern": "^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$",
+     "title": "Address",
+     "type": "string"
+    },
+    "kind": {
+     "default": "both",
+     "enum": [
+      "alerts",
+      "report",
+      "both"
+     ],
+     "title": "Kind",
+     "type": "string"
+    }
+   },
+   "required": [
+    "address"
+   ],
+   "title": "Destinataire",
+   "type": "object"
+  },
+  "Directory": {
+   "additionalProperties": false,
+   "properties": {
+    "oidc": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Oidc"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "ad": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ActiveDirectory"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "title": "Directory",
+   "type": "object"
+  },
+  "EncryptedSecrets": {
+   "additionalProperties": false,
+   "properties": {
+    "kdf": {
+     "const": "scrypt-n15-r8-p1",
+     "default": "scrypt-n15-r8-p1",
+     "title": "Kdf",
+     "type": "string"
+    },
+    "cipher": {
+     "const": "AES-256-GCM",
+     "default": "AES-256-GCM",
+     "title": "Cipher",
+     "type": "string"
+    },
+    "salt": {
+     "maxLength": 24,
+     "minLength": 24,
+     "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+     "title": "Salt",
+     "type": "string"
+    },
+    "nonce": {
+     "maxLength": 16,
+     "minLength": 16,
+     "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+     "title": "Nonce",
+     "type": "string"
+    },
+    "ct": {
+     "maxLength": 2000000,
+     "minLength": 24,
+     "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+     "title": "Ct",
+     "type": "string"
+    }
+   },
+   "required": [
+    "salt",
+    "nonce",
+    "ct"
+   ],
+   "title": "EncryptedSecrets",
+   "type": "object"
+  },
+  "Firewall": {
+   "additionalProperties": false,
+   "properties": {
+    "enabled": {
+     "default": false,
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "rules": {
+     "items": {
+      "$ref": "#/$defs/FirewallRule"
+     },
+     "maxItems": 64,
+     "title": "Rules",
+     "type": "array"
+    }
+   },
+   "title": "Firewall",
+   "type": "object"
+  },
+  "FirewallRule": {
+   "additionalProperties": false,
+   "properties": {
+    "service": {
+     "enum": [
+      "web",
+      "ssh",
+      "nfs",
+      "smb",
+      "iscsi",
+      "nvme"
+     ],
+     "title": "Service",
+     "type": "string"
+    },
+    "sources": {
+     "items": {
+      "type": "string",
+      "format": "kstore-cidr"
+     },
+     "maxItems": 64,
+     "title": "Sources",
+     "type": "array"
+    },
+    "interfaces": {
+     "items": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9.]{1,14}$"
+     },
+     "maxItems": 16,
+     "title": "Interfaces",
+     "type": "array"
+    }
+   },
+   "required": [
+    "service"
+   ],
+   "title": "FirewallRule",
+   "type": "object"
+  },
+  "Ha": {
+   "additionalProperties": false,
+   "description": "Création (« creer », 1er nœud) ou jonction (« rejoindre », jeton dans secrets.ha_jeton) d'un cluster actif /\npassif ou actif / actif. Paramètres de l'assistant HA (POST /api/ha/setup), revalidés par le moteur sur la machine\n(interfaces et disques présents). Le cluster à 3 nœuds se crée par l'assistant de la page HA.",
+   "properties": {
+    "mode": {
+     "enum": [
+      "creer",
+      "rejoindre"
+     ],
+     "title": "Mode",
+     "type": "string"
+    },
+    "cluster_mode": {
+     "default": "ap",
+     "enum": [
+      "ap",
+      "aa"
+     ],
+     "title": "Cluster Mode",
+     "type": "string"
+    },
+    "cluster": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,30}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Cluster"
+    },
+    "node": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,30}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Node"
+    },
+    "peer": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,30}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Peer"
+    },
+    "peer_host": {
+     "anyOf": [
+      {
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Peer Host"
+    },
+    "local_ip": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Local Ip"
+    },
+    "peer_ip": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Peer Ip"
+    },
+    "peer_mgmt": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Peer Mgmt"
+    },
+    "vip": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Vip"
+    },
+    "vip_b": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Vip B"
+    },
+    "prefix": {
+     "default": 24,
+     "maximum": 32,
+     "minimum": 8,
+     "title": "Prefix",
+     "type": "integer"
+    },
+    "iface": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9.]{1,14}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Iface"
+    },
+    "mgmt_iface": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9.]{1,14}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Mgmt Iface"
+    },
+    "disk": {
+     "anyOf": [
+      {
+       "pattern": "^/dev/disk/by-id/[A-Za-z0-9:._-]{1,200}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Disk"
+    },
+    "disk_b": {
+     "anyOf": [
+      {
+       "pattern": "^/dev/disk/by-id/[A-Za-z0-9:._-]{1,200}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Disk B"
+    },
+    "port_drbd": {
+     "default": 7789,
+     "maximum": 65535,
+     "minimum": 1024,
+     "title": "Port Drbd",
+     "type": "integer"
+    },
+    "port_ha": {
+     "default": 7795,
+     "maximum": 65535,
+     "minimum": 1024,
+     "title": "Port Ha",
+     "type": "integer"
+    },
+    "replication": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/HaReplication"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "vlan": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/HaVlan"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "vlan_mgmt": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/HaVlan"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "mode"
+   ],
+   "title": "Ha",
+   "type": "object"
+  },
+  "HaReplication": {
+   "additionalProperties": false,
+   "properties": {
+    "ifaces": {
+     "items": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9.]{1,14}$"
+     },
+     "maxItems": 4,
+     "minItems": 1,
+     "title": "Ifaces",
+     "type": "array"
+    },
+    "address": {
+     "title": "Address",
+     "type": "string",
+     "format": "kstore-ipv4-iface"
+    }
+   },
+   "required": [
+    "ifaces",
+    "address"
+   ],
+   "title": "HaReplication",
+   "type": "object"
+  },
+  "HaVlan": {
+   "additionalProperties": false,
+   "properties": {
+    "link": {
+     "pattern": "^[a-z][a-z0-9.]{1,14}$",
+     "title": "Link",
+     "type": "string"
+    },
+    "id": {
+     "maximum": 4094,
+     "minimum": 1,
+     "title": "Id",
+     "type": "integer"
+    },
+    "address": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ipv4-iface"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Address"
+    }
+   },
+   "required": [
+    "link",
+    "id"
+   ],
+   "title": "HaVlan",
+   "type": "object"
+  },
+  "Install": {
+   "additionalProperties": false,
+   "description": "Lu uniquement par l'assistant d'installation de l'ISO (iso/setup/), ignoré par une machine installée.",
+   "properties": {
+    "language": {
+     "anyOf": [
+      {
+       "enum": [
+        "fr",
+        "en"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Language"
+    },
+    "keyboard": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z]{2,3}(?:\\([a-z0-9_]{1,20}\\))?$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Keyboard"
+    },
+    "disks": {
+     "items": {
+      "type": "string",
+      "pattern": "^(?:/dev/disk/by-id/[A-Za-z0-9:._-]{1,200}|/dev/(?:sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\\d{1,2}n\\d{1,2}|xvd[a-z]))$"
+     },
+     "maxItems": 2,
+     "title": "Disks",
+     "type": "array"
+    },
+    "mirror": {
+     "default": false,
+     "title": "Mirror",
+     "type": "boolean"
+    },
+    "unattended": {
+     "default": false,
+     "title": "Unattended",
+     "type": "boolean"
+    }
+   },
+   "title": "Install",
+   "type": "object"
+  },
+  "IscsiAcl": {
+   "additionalProperties": false,
+   "properties": {
+    "initiator": {
+     "pattern": "^iqn\\.\\d{4}-\\d{2}\\.[a-z0-9.-]+(?::[A-Za-z0-9.:_-]{1,200})?$",
+     "title": "Initiator",
+     "type": "string"
+    },
+    "luns": {
+     "items": {
+      "type": "integer"
+     },
+     "maxItems": 256,
+     "title": "Luns",
+     "type": "array"
+    }
+   },
+   "required": [
+    "initiator"
+   ],
+   "title": "IscsiAcl",
+   "type": "object"
+  },
+  "IscsiLun": {
+   "additionalProperties": false,
+   "properties": {
+    "lun": {
+     "maximum": 255,
+     "minimum": 0,
+     "title": "Lun",
+     "type": "integer"
+    },
+    "volume": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Volume",
+     "type": "string"
+    }
+   },
+   "required": [
+    "lun",
+    "volume"
+   ],
+   "title": "IscsiLun",
+   "type": "object"
+  },
+  "IscsiTarget": {
+   "additionalProperties": false,
+   "properties": {
+    "iqn": {
+     "pattern": "^iqn\\.\\d{4}-\\d{2}\\.[a-z0-9.-]+(?::[A-Za-z0-9.:_-]{1,200})?$",
+     "title": "Iqn",
+     "type": "string"
+    },
+    "portals": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip"
+     },
+     "maxItems": 8,
+     "title": "Portals",
+     "type": "array"
+    },
+    "port": {
+     "default": 3260,
+     "maximum": 65535,
+     "minimum": 1,
+     "title": "Port",
+     "type": "integer"
+    },
+    "auth": {
+     "default": "none",
+     "enum": [
+      "none",
+      "chap",
+      "mutual"
+     ],
+     "title": "Auth",
+     "type": "string"
+    },
+    "chap_user": {
+     "anyOf": [
+      {
+       "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Chap User"
+    },
+    "chap_secret": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,62}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Chap Secret"
+    },
+    "mutual_user": {
+     "anyOf": [
+      {
+       "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Mutual User"
+    },
+    "mutual_secret": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,62}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Mutual Secret"
+    },
+    "luns": {
+     "items": {
+      "$ref": "#/$defs/IscsiLun"
+     },
+     "maxItems": 256,
+     "title": "Luns",
+     "type": "array"
+    },
+    "acls": {
+     "items": {
+      "$ref": "#/$defs/IscsiAcl"
+     },
+     "maxItems": 256,
+     "title": "Acls",
+     "type": "array"
+    }
+   },
+   "required": [
+    "iqn"
+   ],
+   "title": "IscsiTarget",
+   "type": "object"
+  },
+  "LocalGroup": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "gid": {
+     "maximum": 59999,
+     "minimum": 10000,
+     "title": "Gid",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "name",
+    "gid"
+   ],
+   "title": "LocalGroup",
+   "type": "object"
+  },
+  "LocalUser": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "uid": {
+     "maximum": 59999,
+     "minimum": 10000,
+     "title": "Uid",
+     "type": "integer"
+    },
+    "primary_group": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Primary Group"
+    },
+    "groups": {
+     "items": {
+      "type": "string",
+      "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
+     },
+     "maxItems": 64,
+     "title": "Groups",
+     "type": "array"
+    },
+    "comment": {
+     "default": "",
+     "maxLength": 100,
+     "pattern": "^[A-Za-z0-9 _.@-]*$",
+     "title": "Comment",
+     "type": "string"
+    },
+    "smb": {
+     "default": true,
+     "title": "Smb",
+     "type": "boolean"
+    },
+    "disabled": {
+     "default": false,
+     "title": "Disabled",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "name",
+    "uid"
+   ],
+   "title": "LocalUser",
+   "type": "object"
+  },
+  "Management": {
+   "additionalProperties": false,
+   "description": "Réseau de management simple (installation, premier démarrage) : une carte, DHCP ou IP fixe, VLAN facultatif.",
+   "properties": {
+    "interface": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9.]{1,14}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Interface"
+    },
+    "mode": {
+     "default": "dhcp",
+     "enum": [
+      "dhcp",
+      "static"
+     ],
+     "title": "Mode",
+     "type": "string"
+    },
+    "address": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ipv4-iface"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Address"
+    },
+    "gateway": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ipv4"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Gateway"
+    },
+    "dns": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip"
+     },
+     "maxItems": 6,
+     "title": "Dns",
+     "type": "array"
+    },
+    "search": {
+     "items": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,62}\\.)*[a-z0-9-]{1,63}$"
+     },
+     "maxItems": 6,
+     "title": "Search",
+     "type": "array"
+    },
+    "vlan": {
+     "anyOf": [
+      {
+       "maximum": 4094,
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Vlan"
+    }
+   },
+   "title": "Management",
+   "type": "object"
+  },
+  "Meta": {
+   "additionalProperties": false,
+   "properties": {
+    "created": {
+     "anyOf": [
+      {
+       "maxLength": 40,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Created"
+    },
+    "source_host": {
+     "anyOf": [
+      {
+       "maxLength": 64,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Source Host"
+    },
+    "kstore_version": {
+     "anyOf": [
+      {
+       "maxLength": 40,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Kstore Version"
+    },
+    "generator": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Generator"
+    },
+    "comment": {
+     "anyOf": [
+      {
+       "maxLength": 500,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Comment"
+    }
+   },
+   "title": "Meta",
+   "type": "object"
+  },
+  "Metriques": {
+   "additionalProperties": false,
+   "description": "Point d'accès Prometheus /metrics : jeton d'API (rôle Lecteur) par défaut, ou ouvert sans authentification.",
+   "properties": {
+    "public": {
+     "default": false,
+     "title": "Public",
+     "type": "boolean"
+    }
+   },
+   "title": "Metriques",
+   "type": "object"
+  },
+  "NetBond": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9.]{1,14}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "role": {
+     "anyOf": [
+      {
+       "enum": [
+        "mgmt",
+        "storage",
+        "replication",
+        "member"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Role"
+    },
+    "dhcp4": {
+     "default": false,
+     "title": "Dhcp4",
+     "type": "boolean"
+    },
+    "dhcp6": {
+     "default": false,
+     "title": "Dhcp6",
+     "type": "boolean"
+    },
+    "addresses": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip-iface"
+     },
+     "maxItems": 16,
+     "title": "Addresses",
+     "type": "array"
+    },
+    "gateway4": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Gateway4"
+    },
+    "gateway6": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Gateway6"
+    },
+    "dns": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip"
+     },
+     "maxItems": 6,
+     "title": "Dns",
+     "type": "array"
+    },
+    "search": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 6,
+     "title": "Search",
+     "type": "array"
+    },
+    "routes": {
+     "items": {
+      "$ref": "#/$defs/NetRoute"
+     },
+     "maxItems": 64,
+     "title": "Routes",
+     "type": "array"
+    },
+    "mtu": {
+     "default": 1500,
+     "maximum": 9216,
+     "minimum": 576,
+     "title": "Mtu",
+     "type": "integer"
+    },
+    "interfaces": {
+     "items": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9.]{1,14}$"
+     },
+     "maxItems": 8,
+     "minItems": 1,
+     "title": "Interfaces",
+     "type": "array"
+    },
+    "mode": {
+     "default": "active-backup",
+     "enum": [
+      "active-backup",
+      "802.3ad"
+     ],
+     "title": "Mode",
+     "type": "string"
+    },
+    "lacp_rate": {
+     "default": "slow",
+     "enum": [
+      "slow",
+      "fast"
+     ],
+     "title": "Lacp Rate",
+     "type": "string"
+    },
+    "hash_policy": {
+     "default": "layer3+4",
+     "enum": [
+      "layer2",
+      "layer3+4",
+      "layer2+3"
+     ],
+     "title": "Hash Policy",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "interfaces"
+   ],
+   "title": "NetBond",
+   "type": "object"
+  },
+  "NetBridge": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9.]{1,14}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "role": {
+     "anyOf": [
+      {
+       "enum": [
+        "mgmt",
+        "storage",
+        "replication",
+        "member"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Role"
+    },
+    "dhcp4": {
+     "default": false,
+     "title": "Dhcp4",
+     "type": "boolean"
+    },
+    "dhcp6": {
+     "default": false,
+     "title": "Dhcp6",
+     "type": "boolean"
+    },
+    "addresses": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip-iface"
+     },
+     "maxItems": 16,
+     "title": "Addresses",
+     "type": "array"
+    },
+    "gateway4": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Gateway4"
+    },
+    "gateway6": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Gateway6"
+    },
+    "dns": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip"
+     },
+     "maxItems": 6,
+     "title": "Dns",
+     "type": "array"
+    },
+    "search": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 6,
+     "title": "Search",
+     "type": "array"
+    },
+    "routes": {
+     "items": {
+      "$ref": "#/$defs/NetRoute"
+     },
+     "maxItems": 64,
+     "title": "Routes",
+     "type": "array"
+    },
+    "mtu": {
+     "default": 1500,
+     "maximum": 9216,
+     "minimum": 576,
+     "title": "Mtu",
+     "type": "integer"
+    },
+    "interfaces": {
+     "items": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9.]{1,14}$"
+     },
+     "maxItems": 8,
+     "title": "Interfaces",
+     "type": "array"
+    },
+    "stp": {
+     "default": false,
+     "title": "Stp",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "title": "NetBridge",
+   "type": "object"
+  },
+  "NetEthernet": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9.]{1,14}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "role": {
+     "anyOf": [
+      {
+       "enum": [
+        "mgmt",
+        "storage",
+        "replication",
+        "member"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Role"
+    },
+    "dhcp4": {
+     "default": false,
+     "title": "Dhcp4",
+     "type": "boolean"
+    },
+    "dhcp6": {
+     "default": false,
+     "title": "Dhcp6",
+     "type": "boolean"
+    },
+    "addresses": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip-iface"
+     },
+     "maxItems": 16,
+     "title": "Addresses",
+     "type": "array"
+    },
+    "gateway4": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Gateway4"
+    },
+    "gateway6": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Gateway6"
+    },
+    "dns": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip"
+     },
+     "maxItems": 6,
+     "title": "Dns",
+     "type": "array"
+    },
+    "search": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 6,
+     "title": "Search",
+     "type": "array"
+    },
+    "routes": {
+     "items": {
+      "$ref": "#/$defs/NetRoute"
+     },
+     "maxItems": 64,
+     "title": "Routes",
+     "type": "array"
+    },
+    "mtu": {
+     "default": 1500,
+     "maximum": 9216,
+     "minimum": 576,
+     "title": "Mtu",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "title": "NetEthernet",
+   "type": "object"
+  },
+  "NetRoute": {
+   "additionalProperties": false,
+   "properties": {
+    "to": {
+     "title": "To",
+     "type": "string",
+     "format": "kstore-route-to"
+    },
+    "via": {
+     "title": "Via",
+     "type": "string",
+     "format": "kstore-ip"
+    },
+    "metric": {
+     "anyOf": [
+      {
+       "maximum": 65535,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Metric"
+    }
+   },
+   "required": [
+    "to",
+    "via"
+   ],
+   "title": "NetRoute",
+   "type": "object"
+  },
+  "NetVlan": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9.]{1,14}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "role": {
+     "anyOf": [
+      {
+       "enum": [
+        "mgmt",
+        "storage",
+        "replication",
+        "member"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Role"
+    },
+    "dhcp4": {
+     "default": false,
+     "title": "Dhcp4",
+     "type": "boolean"
+    },
+    "dhcp6": {
+     "default": false,
+     "title": "Dhcp6",
+     "type": "boolean"
+    },
+    "addresses": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip-iface"
+     },
+     "maxItems": 16,
+     "title": "Addresses",
+     "type": "array"
+    },
+    "gateway4": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Gateway4"
+    },
+    "gateway6": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Gateway6"
+    },
+    "dns": {
+     "items": {
+      "type": "string",
+      "format": "kstore-ip"
+     },
+     "maxItems": 6,
+     "title": "Dns",
+     "type": "array"
+    },
+    "search": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 6,
+     "title": "Search",
+     "type": "array"
+    },
+    "routes": {
+     "items": {
+      "$ref": "#/$defs/NetRoute"
+     },
+     "maxItems": 64,
+     "title": "Routes",
+     "type": "array"
+    },
+    "mtu": {
+     "default": 1500,
+     "maximum": 9216,
+     "minimum": 576,
+     "title": "Mtu",
+     "type": "integer"
+    },
+    "id": {
+     "maximum": 4094,
+     "minimum": 1,
+     "title": "Id",
+     "type": "integer"
+    },
+    "link": {
+     "pattern": "^[a-z][a-z0-9.]{1,14}$",
+     "title": "Link",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "id",
+    "link"
+   ],
+   "title": "NetVlan",
+   "type": "object"
+  },
+  "Network": {
+   "additionalProperties": false,
+   "properties": {
+    "management": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Management"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "full": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/NetworkFull"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "title": "Network",
+   "type": "object"
+  },
+  "NetworkFull": {
+   "additionalProperties": false,
+   "description": "Document réseau complet de la page Réseau (netplan : cartes, bonds, bridges, VLAN, pare-feu).",
+   "properties": {
+    "ethernets": {
+     "items": {
+      "$ref": "#/$defs/NetEthernet"
+     },
+     "maxItems": 32,
+     "title": "Ethernets",
+     "type": "array"
+    },
+    "bonds": {
+     "items": {
+      "$ref": "#/$defs/NetBond"
+     },
+     "maxItems": 16,
+     "title": "Bonds",
+     "type": "array"
+    },
+    "bridges": {
+     "items": {
+      "$ref": "#/$defs/NetBridge"
+     },
+     "maxItems": 16,
+     "title": "Bridges",
+     "type": "array"
+    },
+    "vlans": {
+     "items": {
+      "$ref": "#/$defs/NetVlan"
+     },
+     "maxItems": 64,
+     "title": "Vlans",
+     "type": "array"
+    },
+    "firewall": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Firewall"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "web_listen": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Web Listen"
+    }
+   },
+   "title": "NetworkFull",
+   "type": "object"
+  },
+  "NfsClient": {
+   "additionalProperties": false,
+   "properties": {
+    "host": {
+     "title": "Host",
+     "type": "string",
+     "format": "kstore-nfs-host"
+    },
+    "access": {
+     "default": "rw",
+     "enum": [
+      "rw",
+      "ro"
+     ],
+     "title": "Access",
+     "type": "string"
+    },
+    "squash": {
+     "default": "root_squash",
+     "enum": [
+      "root_squash",
+      "no_root_squash",
+      "all_squash"
+     ],
+     "title": "Squash",
+     "type": "string"
+    },
+    "sec": {
+     "const": "sys",
+     "default": "sys",
+     "title": "Sec",
+     "type": "string"
+    }
+   },
+   "required": [
+    "host"
+   ],
+   "title": "NfsClient",
+   "type": "object"
+  },
+  "NfsExport": {
+   "additionalProperties": false,
+   "properties": {
+    "volume": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Volume",
+     "type": "string"
+    },
+    "subpath": {
+     "default": "",
+     "title": "Subpath",
+     "type": "string",
+     "format": "kstore-subpath"
+    },
+    "clients": {
+     "items": {
+      "$ref": "#/$defs/NfsClient"
+     },
+     "maxItems": 64,
+     "minItems": 1,
+     "title": "Clients",
+     "type": "array"
+    }
+   },
+   "required": [
+    "volume",
+    "clients"
+   ],
+   "title": "NfsExport",
+   "type": "object"
+  },
+  "NfsGlobals": {
+   "additionalProperties": false,
+   "properties": {
+    "versions": {
+     "items": {
+      "enum": [
+       "3",
+       "4.1",
+       "4.2"
+      ],
+      "type": "string"
+     },
+     "minItems": 1,
+     "title": "Versions",
+     "type": "array"
+    },
+    "threads": {
+     "default": 16,
+     "maximum": 256,
+     "minimum": 1,
+     "title": "Threads",
+     "type": "integer"
+    },
+    "listen": {
+     "anyOf": [
+      {
+       "type": "string",
+       "format": "kstore-ip-iface"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Listen"
+    }
+   },
+   "title": "NfsGlobals",
+   "type": "object"
+  },
+  "NvmeNamespace": {
+   "additionalProperties": false,
+   "properties": {
+    "nsid": {
+     "maximum": 1024,
+     "minimum": 1,
+     "title": "Nsid",
+     "type": "integer"
+    },
+    "volume": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Volume",
+     "type": "string"
+    }
+   },
+   "required": [
+    "nsid",
+    "volume"
+   ],
+   "title": "NvmeNamespace",
+   "type": "object"
+  },
+  "NvmeSubsystem": {
+   "additionalProperties": false,
+   "properties": {
+    "nqn": {
+     "pattern": "^nqn\\.\\d{4}-\\d{2}\\.[a-z0-9.-]+(?::[A-Za-z0-9.:_-]{1,200})?$",
+     "title": "Nqn",
+     "type": "string"
+    },
+    "address": {
+     "default": "0.0.0.0",
+     "title": "Address",
+     "type": "string",
+     "format": "kstore-ip"
+    },
+    "port": {
+     "default": 4420,
+     "maximum": 65535,
+     "minimum": 1,
+     "title": "Port",
+     "type": "integer"
+    },
+    "namespaces": {
+     "items": {
+      "$ref": "#/$defs/NvmeNamespace"
+     },
+     "maxItems": 64,
+     "title": "Namespaces",
+     "type": "array"
+    },
+    "hosts": {
+     "items": {
+      "type": "string",
+      "pattern": "^nqn\\.\\d{4}-\\d{2}\\.[a-z0-9.-]+(?::[A-Za-z0-9.:_-]{1,200})?$"
+     },
+     "maxItems": 64,
+     "title": "Hosts",
+     "type": "array"
+    }
+   },
+   "required": [
+    "nqn"
+   ],
+   "title": "NvmeSubsystem",
+   "type": "object"
+  },
+  "Oidc": {
+   "additionalProperties": false,
+   "properties": {
+    "enabled": {
+     "default": false,
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "issuer": {
+     "default": "",
+     "pattern": "^(?:https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._~%/-]*)?)?$",
+     "title": "Issuer",
+     "type": "string"
+    },
+    "client_id": {
+     "default": "kstore",
+     "pattern": "^[A-Za-z0-9._-]{1,64}$",
+     "title": "Client Id",
+     "type": "string"
+    },
+    "groups_claim": {
+     "default": "groups",
+     "pattern": "^[A-Za-z0-9._-]{1,64}$",
+     "title": "Groups Claim",
+     "type": "string"
+    },
+    "roles": {
+     "$ref": "#/$defs/OidcRoles"
+    },
+    "public_url": {
+     "default": "",
+     "pattern": "^(?:https://[A-Za-z0-9.:\\[\\]-]+)?$",
+     "title": "Public Url",
+     "type": "string"
+    }
+   },
+   "title": "Oidc",
+   "type": "object"
+  },
+  "OidcRoles": {
+   "additionalProperties": false,
+   "properties": {
+    "admin": {
+     "items": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9 _./-]{1,128}$"
+     },
+     "maxItems": 32,
+     "title": "Admin",
+     "type": "array"
+    },
+    "operator": {
+     "items": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9 _./-]{1,128}$"
+     },
+     "maxItems": 32,
+     "title": "Operator",
+     "type": "array"
+    },
+    "reader": {
+     "items": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9 _./-]{1,128}$"
+     },
+     "maxItems": 32,
+     "title": "Reader",
+     "type": "array"
+    }
+   },
+   "title": "OidcRoles",
+   "type": "object"
+  },
+  "Options": {
+   "additionalProperties": false,
+   "properties": {
+    "wipe_disks": {
+     "default": false,
+     "title": "Wipe Disks",
+     "type": "boolean"
+    }
+   },
+   "title": "Options",
+   "type": "object"
+  },
+  "Quota": {
+   "additionalProperties": false,
+   "properties": {
+    "volume": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Volume",
+     "type": "string"
+    },
+    "subpath": {
+     "minLength": 1,
+     "title": "Subpath",
+     "type": "string",
+     "format": "kstore-subpath"
+    },
+    "project_id": {
+     "maximum": 999999,
+     "minimum": 1000,
+     "title": "Project Id",
+     "type": "integer"
+    },
+    "soft_gib": {
+     "maximum": 1000000,
+     "minimum": 0,
+     "title": "Soft Gib",
+     "type": "integer"
+    },
+    "hard_gib": {
+     "maximum": 1000000,
+     "minimum": 1,
+     "title": "Hard Gib",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "volume",
+    "subpath",
+    "project_id",
+    "soft_gib",
+    "hard_gib"
+   ],
+   "title": "Quota",
+   "type": "object"
+  },
+  "RaidArray": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "level": {
+     "enum": [
+      "0",
+      "1",
+      "5",
+      "6",
+      "10"
+     ],
+     "title": "Level",
+     "type": "string"
+    },
+    "disks": {
+     "items": {
+      "type": "string",
+      "pattern": "^/dev/disk/by-id/[A-Za-z0-9:._-]{1,200}$"
+     },
+     "maxItems": 32,
+     "minItems": 2,
+     "title": "Disks",
+     "type": "array"
+    },
+    "spares": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 8,
+     "title": "Spares",
+     "type": "array"
+    }
+   },
+   "required": [
+    "name",
+    "level",
+    "disks"
+   ],
+   "title": "RaidArray",
+   "type": "object"
+  },
+  "ReplRecv": {
+   "additionalProperties": false,
+   "description": "Ce kstore reçoit des réplications : service SSH dédié (kstore-repl-sshd), compte kstore-repl à commande\nforcée. Volumes ZFS reçus dans <zpool>/kstore-repl/<source>/<volume> ; volumes LVM dans des versions de dossiers\nsous <volume>/kstore-repl/<source>/<volume>/.",
+   "properties": {
+    "port": {
+     "default": 2222,
+     "maximum": 65535,
+     "minimum": 1024,
+     "title": "Port",
+     "type": "integer"
+    },
+    "zpool": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,30}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Zpool"
+    },
+    "volume": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,30}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Volume"
+    }
+   },
+   "title": "ReplRecv",
+   "type": "object"
+  },
+  "Replication": {
+   "additionalProperties": false,
+   "description": "Réplication asynchrone d'un volume vers un kstore distant appairé (sauvegarde hors site).",
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "volume": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Volume",
+     "type": "string"
+    },
+    "target": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Target",
+     "type": "string"
+    },
+    "schedule": {
+     "default": "daily",
+     "enum": [
+      "15min",
+      "hourly",
+      "daily",
+      "weekly"
+     ],
+     "title": "Schedule",
+     "type": "string"
+    },
+    "at": {
+     "default": "01:00",
+     "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+     "title": "At",
+     "type": "string"
+    },
+    "weekday": {
+     "default": "Sun",
+     "enum": [
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat",
+      "Sun"
+     ],
+     "title": "Weekday",
+     "type": "string"
+    },
+    "keep": {
+     "default": 14,
+     "maximum": 1000,
+     "minimum": 1,
+     "title": "Keep",
+     "type": "integer"
+    },
+    "bwlimit_mib": {
+     "default": 0,
+     "maximum": 100000,
+     "minimum": 0,
+     "title": "Bwlimit Mib",
+     "type": "integer"
+    },
+    "enabled": {
+     "default": true,
+     "title": "Enabled",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "name",
+    "volume",
+    "target"
+   ],
+   "title": "Replication",
+   "type": "object"
+  },
+  "S3Bucket": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+     "title": "Name",
+     "type": "string"
+    },
+    "volume": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Volume",
+     "type": "string"
+    },
+    "subpath": {
+     "default": "",
+     "title": "Subpath",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "volume"
+   ],
+   "title": "S3Bucket",
+   "type": "object"
+  },
+  "S3Config": {
+   "additionalProperties": false,
+   "description": "Passerelle S3 kstore-s3gw (kstore/s3gw.py) : buckets = dossiers des volumes, HTTPS avec le certificat kstore.",
+   "properties": {
+    "enabled": {
+     "default": true,
+     "title": "Enabled",
+     "type": "boolean"
+    },
+    "address": {
+     "default": "0.0.0.0",
+     "title": "Address",
+     "type": "string"
+    },
+    "port": {
+     "default": 9000,
+     "maximum": 65535,
+     "minimum": 1024,
+     "title": "Port",
+     "type": "integer"
+    },
+    "region": {
+     "default": "us-east-1",
+     "pattern": "^[a-z0-9-]{1,32}$",
+     "title": "Region",
+     "type": "string"
+    },
+    "buckets": {
+     "items": {
+      "$ref": "#/$defs/S3Bucket"
+     },
+     "maxItems": 100,
+     "title": "Buckets",
+     "type": "array"
+    },
+    "keys": {
+     "items": {
+      "$ref": "#/$defs/S3Key"
+     },
+     "maxItems": 100,
+     "title": "Keys",
+     "type": "array"
+    }
+   },
+   "title": "S3Config",
+   "type": "object"
+  },
+  "S3Key": {
+   "additionalProperties": false,
+   "properties": {
+    "access_key": {
+     "pattern": "^KS[A-Z0-9]{18}$",
+     "title": "Access Key",
+     "type": "string"
+    },
+    "name": {
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9 _.@-]{0,63}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "buckets": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 100,
+     "minItems": 1,
+     "title": "Buckets",
+     "type": "array"
+    },
+    "access": {
+     "default": "rw",
+     "enum": [
+      "rw",
+      "ro"
+     ],
+     "title": "Access",
+     "type": "string"
+    }
+   },
+   "required": [
+    "access_key",
+    "name",
+    "buckets"
+   ],
+   "title": "S3Key",
+   "type": "object"
+  },
+  "Service": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "enum": [
+      "nfs",
+      "smb",
+      "iscsi",
+      "nvmet",
+      "ssh",
+      "smartd"
+     ],
+     "title": "Name",
+     "type": "string"
+    },
+    "enabled": {
+     "title": "Enabled",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "name",
+    "enabled"
+   ],
+   "title": "Service",
+   "type": "object"
+  },
+  "SmbGlobals": {
+   "additionalProperties": false,
+   "properties": {
+    "workgroup": {
+     "default": "WORKGROUP",
+     "pattern": "^[A-Za-z0-9-]{1,15}$",
+     "title": "Workgroup",
+     "type": "string"
+    },
+    "server_string": {
+     "default": "kstore",
+     "pattern": "^[A-Za-z0-9 _.-]{0,64}$",
+     "title": "Server String",
+     "type": "string"
+    },
+    "min_protocol": {
+     "default": "SMB2",
+     "enum": [
+      "SMB2",
+      "SMB3"
+     ],
+     "title": "Min Protocol",
+     "type": "string"
+    },
+    "smb_encrypt": {
+     "default": "if_required",
+     "enum": [
+      "off",
+      "if_required",
+      "desired",
+      "required"
+     ],
+     "title": "Smb Encrypt",
+     "type": "string"
+    },
+    "interfaces": {
+     "items": {
+      "type": "string",
+      "format": "kstore-iface-or-ip"
+     },
+     "maxItems": 8,
+     "title": "Interfaces",
+     "type": "array"
+    }
+   },
+   "title": "SmbGlobals",
+   "type": "object"
+  },
+  "SmbShare": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$",
+     "title": "Name",
+     "type": "string",
+     "format": "kstore-smb-share-name"
+    },
+    "volume": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Volume",
+     "type": "string"
+    },
+    "subpath": {
+     "default": "",
+     "title": "Subpath",
+     "type": "string",
+     "format": "kstore-subpath"
+    },
+    "comment": {
+     "default": "",
+     "maxLength": 200,
+     "pattern": "^[^\\n\\r\\x00=\\[\\]]*$",
+     "title": "Comment",
+     "type": "string"
+    },
+    "browseable": {
+     "default": true,
+     "title": "Browseable",
+     "type": "boolean"
+    },
+    "read_only": {
+     "default": false,
+     "title": "Read Only",
+     "type": "boolean"
+    },
+    "abe": {
+     "default": true,
+     "title": "Abe",
+     "type": "boolean"
+    },
+    "shadow_copy": {
+     "default": false,
+     "title": "Shadow Copy",
+     "type": "boolean"
+    },
+    "recycle": {
+     "default": false,
+     "title": "Recycle",
+     "type": "boolean"
+    },
+    "recycle_days": {
+     "default": 30,
+     "maximum": 3650,
+     "minimum": 0,
+     "title": "Recycle Days",
+     "type": "integer"
+    },
+    "recycle_exclude": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 32,
+     "title": "Recycle Exclude",
+     "type": "array"
+    },
+    "recycle_exclude_dir": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 32,
+     "title": "Recycle Exclude Dir",
+     "type": "array"
+    },
+    "recycle_maxsize_mib": {
+     "default": 0,
+     "maximum": 1048576,
+     "minimum": 0,
+     "title": "Recycle Maxsize Mib",
+     "type": "integer"
+    },
+    "audit": {
+     "default": false,
+     "title": "Audit",
+     "type": "boolean"
+    },
+    "guest_ok": {
+     "default": false,
+     "title": "Guest Ok",
+     "type": "boolean"
+    },
+    "acl": {
+     "items": {
+      "$ref": "#/$defs/AclEntry"
+     },
+     "maxItems": 64,
+     "title": "Acl",
+     "type": "array"
+    }
+   },
+   "required": [
+    "name",
+    "volume"
+   ],
+   "title": "SmbShare",
+   "type": "object"
+  },
+  "Smtp": {
+   "additionalProperties": false,
+   "description": "Serveur d'envoi. provider : générique (relais), Gmail (mot de passe d'application) ou Microsoft (OAuth 2.0).",
+   "properties": {
+    "provider": {
+     "default": "generic",
+     "enum": [
+      "generic",
+      "gmail",
+      "microsoft"
+     ],
+     "title": "Provider",
+     "type": "string"
+    },
+    "host": {
+     "maxLength": 253,
+     "title": "Host",
+     "type": "string"
+    },
+    "port": {
+     "default": 587,
+     "maximum": 65535,
+     "minimum": 1,
+     "title": "Port",
+     "type": "integer"
+    },
+    "security": {
+     "default": "starttls",
+     "enum": [
+      "starttls",
+      "tls",
+      "none"
+     ],
+     "title": "Security",
+     "type": "string"
+    },
+    "verify_tls": {
+     "default": true,
+     "title": "Verify Tls",
+     "type": "boolean"
+    },
+    "auth": {
+     "default": "password",
+     "enum": [
+      "none",
+      "password",
+      "xoauth2"
+     ],
+     "title": "Auth",
+     "type": "string"
+    },
+    "username": {
+     "anyOf": [
+      {
+       "maxLength": 254,
+       "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Username"
+    },
+    "sender": {
+     "maxLength": 254,
+     "pattern": "^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$",
+     "title": "Sender",
+     "type": "string"
+    },
+    "sender_name": {
+     "default": "kstore",
+     "maxLength": 64,
+     "pattern": "^[^\\x00-\\x1f\\x7f\"<>]*$",
+     "title": "Sender Name",
+     "type": "string"
+    },
+    "oauth_tenant": {
+     "anyOf": [
+      {
+       "pattern": "^(?:common|organizations|consumers|[0-9a-fA-F-]{36}|[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63})+)$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Oauth Tenant"
+    },
+    "oauth_client_id": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Oauth Client Id"
+    }
+   },
+   "required": [
+    "host",
+    "sender"
+   ],
+   "title": "Smtp",
+   "type": "object"
+  },
+  "SnapshotPolicy": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "volume": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Volume",
+     "type": "string"
+    },
+    "schedule": {
+     "default": "daily",
+     "enum": [
+      "15min",
+      "hourly",
+      "daily",
+      "weekly"
+     ],
+     "title": "Schedule",
+     "type": "string"
+    },
+    "at": {
+     "default": "00:00",
+     "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+     "title": "At",
+     "type": "string"
+    },
+    "weekday": {
+     "default": "Sun",
+     "enum": [
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat",
+      "Sun"
+     ],
+     "title": "Weekday",
+     "type": "string"
+    },
+    "keep": {
+     "maximum": 1000,
+     "minimum": 1,
+     "title": "Keep",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "name",
+    "volume",
+    "keep"
+   ],
+   "title": "SnapshotPolicy",
+   "type": "object"
+  },
+  "StorageJob": {
+   "additionalProperties": false,
+   "description": "Tâche planifiée de vérification : RAID md (check), scrub ZFS, test SMART long des disques d'un agrégat.",
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "md-check",
+      "zfs-scrub",
+      "smart-long"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "target": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Target",
+     "type": "string"
+    },
+    "schedule": {
+     "enum": [
+      "daily",
+      "weekly",
+      "monthly"
+     ],
+     "title": "Schedule",
+     "type": "string"
+    },
+    "at": {
+     "default": "02:00",
+     "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+     "title": "At",
+     "type": "string"
+    },
+    "weekday": {
+     "default": "Sun",
+     "enum": [
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat",
+      "Sun"
+     ],
+     "title": "Weekday",
+     "type": "string"
+    },
+    "day": {
+     "default": 1,
+     "maximum": 28,
+     "minimum": 1,
+     "title": "Day",
+     "type": "integer"
+    },
+    "enabled": {
+     "default": true,
+     "title": "Enabled",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "name",
+    "kind",
+    "target",
+    "schedule"
+   ],
+   "title": "StorageJob",
+   "type": "object"
+  },
+  "Syslog": {
+   "additionalProperties": false,
+   "description": "Envoi des journaux vers un serveur syslog distant (rsyslog, omfwd ; file d'attente disque si absent).",
+   "properties": {
+    "host": {
+     "maxLength": 253,
+     "title": "Host",
+     "type": "string",
+     "format": "kstore-syslog-host"
+    },
+    "port": {
+     "default": 514,
+     "maximum": 65535,
+     "minimum": 1,
+     "title": "Port",
+     "type": "integer"
+    },
+    "protocol": {
+     "default": "udp",
+     "enum": [
+      "udp",
+      "tcp",
+      "tls"
+     ],
+     "title": "Protocol",
+     "type": "string"
+    },
+    "severity": {
+     "default": "info",
+     "enum": [
+      "emerg",
+      "alert",
+      "crit",
+      "err",
+      "warning",
+      "notice",
+      "info",
+      "debug"
+     ],
+     "title": "Severity",
+     "type": "string"
+    },
+    "ca": {
+     "anyOf": [
+      {
+       "maxLength": 50000,
+       "type": "string",
+       "format": "kstore-pem"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Ca"
+    }
+   },
+   "required": [
+    "host"
+   ],
+   "title": "Syslog",
+   "type": "object"
+  },
+  "System": {
+   "additionalProperties": false,
+   "properties": {
+    "hostname": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,14}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Hostname"
+    },
+    "timezone": {
+     "anyOf": [
+      {
+       "pattern": "^[A-Za-z]+(?:/[A-Za-z0-9_+-]+){0,2}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Timezone"
+    },
+    "ntp": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]([a-z0-9.-]{0,250})$"
+       },
+       "maxItems": 8,
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Ntp"
+    }
+   },
+   "title": "System",
+   "type": "object"
+  },
+  "ThinPool": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "default": "tp0",
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "size_gib": {
+     "maximum": 1000000,
+     "minimum": 1,
+     "title": "Size Gib",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "size_gib"
+   ],
+   "title": "ThinPool",
+   "type": "object"
+  },
+  "UserQuota": {
+   "additionalProperties": false,
+   "description": "Quota par utilisateur sur un volume : ZFS userquota@ (limite dure seulement), ext4/XFS quotas utilisateur.",
+   "properties": {
+    "volume": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Volume",
+     "type": "string"
+    },
+    "user": {
+     "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9.-]{0,14}\\\\)?[A-Za-z0-9_][A-Za-z0-9 _.-]{0,63}$",
+     "title": "User",
+     "type": "string"
+    },
+    "soft_gib": {
+     "default": 0,
+     "maximum": 1000000,
+     "minimum": 0,
+     "title": "Soft Gib",
+     "type": "integer"
+    },
+    "hard_gib": {
+     "maximum": 1000000,
+     "minimum": 1,
+     "title": "Hard Gib",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "volume",
+    "user",
+    "hard_gib"
+   ],
+   "title": "UserQuota",
+   "type": "object"
+  },
+  "Volume": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "vg": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,30}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Vg"
+    },
+    "disk": {
+     "anyOf": [
+      {
+       "pattern": "^/dev/disk/by-id/[A-Za-z0-9:._-]{1,200}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Disk"
+    },
+    "md": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,30}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Md"
+    },
+    "zpool": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z][a-z0-9-]{0,30}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Zpool"
+    },
+    "jbod": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 32,
+     "title": "Jbod",
+     "type": "array"
+    },
+    "size_gib": {
+     "anyOf": [
+      {
+       "maximum": 1000000,
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Size Gib"
+    },
+    "thin": {
+     "default": false,
+     "title": "Thin",
+     "type": "boolean"
+    },
+    "fs": {
+     "default": "ext4",
+     "enum": [
+      "ext4",
+      "xfs",
+      "zfs",
+      "none"
+     ],
+     "title": "Fs",
+     "type": "string"
+    },
+    "acl_master": {
+     "default": "posix",
+     "enum": [
+      "smb",
+      "posix"
+     ],
+     "title": "Acl Master",
+     "type": "string"
+    },
+    "quota": {
+     "default": true,
+     "title": "Quota",
+     "type": "boolean"
+    },
+    "compression": {
+     "default": "inherit",
+     "pattern": "^(inherit|off|lz4|zstd|zstd-(?:[1-9]|1[0-9]))$",
+     "title": "Compression",
+     "type": "string"
+    },
+    "dedup": {
+     "default": false,
+     "title": "Dedup",
+     "type": "boolean"
+    },
+    "vdo": {
+     "default": false,
+     "title": "Vdo",
+     "type": "boolean"
+    },
+    "vdo_pool_gib": {
+     "anyOf": [
+      {
+       "maximum": 1000000,
+       "minimum": 6,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Vdo Pool Gib"
+    },
+    "zfs_quota": {
+     "default": "refquota",
+     "enum": [
+      "refquota",
+      "quota"
+     ],
+     "title": "Zfs Quota",
+     "type": "string"
+    },
+    "reserve_gib": {
+     "anyOf": [
+      {
+       "maximum": 1000000,
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reserve Gib"
+    },
+    "cache": {
+     "anyOf": [
+      {
+       "pattern": "^/dev/disk/by-id/[A-Za-z0-9:._-]{1,200}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Cache"
+    },
+    "cache_mode": {
+     "default": "writethrough",
+     "enum": [
+      "writethrough",
+      "writeback"
+     ],
+     "title": "Cache Mode",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "title": "Volume",
+   "type": "object"
+  },
+  "VolumeGroup": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "pvs": {
+     "items": {
+      "type": "string",
+      "pattern": "^(?:/dev/disk/by-id/[A-Za-z0-9:._-]{1,200}|/dev/md/[a-z][a-z0-9-]{0,30}|/dev/drbd/by-res/kh[abc]/0)$"
+     },
+     "maxItems": 64,
+     "minItems": 1,
+     "title": "Pvs",
+     "type": "array"
+    },
+    "thin_pool": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ThinPool"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "name",
+    "pvs"
+   ],
+   "title": "VolumeGroup",
+   "type": "object"
+  },
+  "ZPool": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "pattern": "^[a-z][a-z0-9-]{0,30}$",
+     "title": "Name",
+     "type": "string"
+    },
+    "layout": {
+     "enum": [
+      "stripe",
+      "mirror",
+      "raidz1",
+      "raidz2"
+     ],
+     "title": "Layout",
+     "type": "string"
+    },
+    "disks": {
+     "items": {
+      "type": "string",
+      "pattern": "^(?:/dev/disk/by-id/[A-Za-z0-9:._-]{1,200}|/dev/drbd/by-res/kh[abc]/0)$"
+     },
+     "maxItems": 32,
+     "minItems": 1,
+     "title": "Disks",
+     "type": "array"
+    },
+    "spares": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 8,
+     "title": "Spares",
+     "type": "array"
+    },
+    "cache": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 4,
+     "title": "Cache",
+     "type": "array"
+    },
+    "log": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 2,
+     "title": "Log",
+     "type": "array"
+    }
+   },
+   "required": [
+    "name",
+    "layout",
+    "disks"
+   ],
+   "title": "ZPool",
+   "type": "object"
+  }
+ },
+ "additionalProperties": false,
+ "description": "Fichier de configuration kstore (version 1). Règles de champ : motifs et « format » kstore-* (voir kstore/configfile.py) ; règles de cohérence : kstore/configfile.py, kstore/schema.py.",
+ "properties": {
+  "format": {
+   "const": "kstore-config",
+   "title": "Format",
+   "type": "string"
+  },
+  "version": {
+   "const": 1,
+   "title": "Version",
+   "type": "integer"
+  },
+  "meta": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Meta"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "install": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Install"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "system": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/System"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "network": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Network"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "admin": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Admin"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "console": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Console"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "directory": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Directory"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "ha": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Ha"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "storage": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/DesiredState"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "options": {
+   "$ref": "#/$defs/Options"
+  },
+  "secrets": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/EncryptedSecrets"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  }
+ },
+ "required": [
+  "format",
+  "version"
+ ],
+ "title": "kstore-config",
+ "type": "object",
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/gregoryrochevirt/kstore/blob/main/docs/kstore-config.schema.json"
+}

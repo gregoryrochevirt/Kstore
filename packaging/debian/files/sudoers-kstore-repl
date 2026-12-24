@@ -1,0 +1,5 @@
+# kstore — réception des réplications : le compte kstore-repl (service SSH dédié kstore-repl-sshd, clés des sources
+# appairées avec commande forcée) ne peut lancer que repl-serve, en root, qui n'accepte qu'une liste fermée de
+# commandes (kstore/replserve.py). SSH_ORIGINAL_COMMAND est transmis ; rien d'autre.
+Defaults:kstore-repl !requiretty, !lecture, !syslog_goodpri, env_reset, env_keep += "SSH_ORIGINAL_COMMAND"
+kstore-repl ALL=(root) NOPASSWD: /usr/libexec/kstore/repl-serve

@@ -1,0 +1,16 @@
+[Unit]
+Description=kstore sur clé USB : enregistrement de la configuration sur la clé (seulement quand elle change)
+Documentation=file:///usr/share/doc/kstore/README.fr.md
+ConditionKernelCommandLine=boot=kstore
+RequiresMountsFor=/run/kstore-usb/conf
+# arrêté APRÈS les services qui écrivent la configuration : le dernier enregistrement à l'arrêt les inclut
+After=kstore-agent.service kstore-api.service smbd.service winbind.service nfs-server.service rtslib-fb-targetctl.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/kstore-ctl usb-persist
+TimeoutStopSec=120
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

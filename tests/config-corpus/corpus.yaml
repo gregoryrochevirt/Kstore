@@ -1,0 +1,94 @@
+# Corpus commun de validation du fichier de configuration kstore : chaque cas est validé par kstore (pydantic,
+# tests/unit/test_configfile.py) ET par l'appli autonome kstore-config (cargo test, tools/kstore-config/tests) ; les
+# deux doivent rendre le verdict « valid » attendu. Chaque « doc » est complété par format: kstore-config, version: 1.
+- {name: minimal, valid: true, doc: {}}
+- {name: format-faux, valid: false, doc: {format: autre}}
+- {name: version-2, valid: false, doc: {version: 2}}
+- {name: champ-inconnu, valid: false, doc: {inconnu: 1}}
+- {name: hostname-ok, valid: true, doc: {system: {hostname: nas-01a, timezone: Europe/Paris, ntp: [pool.ntp.org]}}}
+- {name: hostname-majuscule, valid: false, doc: {system: {hostname: NAS}}}
+- {name: hostname-trop-long, valid: false, doc: {system: {hostname: abcdefghijklmnop}}}
+- {name: ntp-invalide, valid: false, doc: {system: {ntp: ["-x"]}}}
+- {name: mgmt-dhcp, valid: true, doc: {network: {management: {mode: dhcp}}}}
+- {name: mgmt-dhcp-avec-adresse, valid: false, doc: {network: {management: {mode: dhcp, address: 10.0.0.2/24}}}}
+- {name: mgmt-static-ok, valid: true, doc: {network: {management: {mode: static, address: 10.0.0.2/24, gateway: 10.0.0.254, dns: [10.0.0.1], vlan: 12}}}}
+- {name: mgmt-static-sans-adresse, valid: false, doc: {network: {management: {mode: static}}}}
+- {name: mgmt-adresse-sans-prefixe, valid: false, doc: {network: {management: {mode: static, address: 10.0.0.2}}}}
+- {name: mgmt-passerelle-hors-reseau, valid: false, doc: {network: {management: {mode: static, address: 10.0.0.2/24, gateway: 10.0.1.254}}}}
+- {name: mgmt-vlan-4095, valid: false, doc: {network: {management: {mode: dhcp, vlan: 4095}}}}
+- {name: mgmt-dns-faux, valid: false, doc: {network: {management: {mode: dhcp, dns: [10.0.0.300]}}}}
+- {name: mgmt-et-full, valid: false, doc: {network: {management: {mode: dhcp}, full: {ethernets: [{name: ens192, dhcp4: true}]}}}}
+- {name: full-ok, valid: true, doc: {network: {full: {ethernets: [{name: ens192, dhcp4: true}, {name: ens224}], vlans: [{name: ens224.20, id: 20, link: ens224, addresses: [10.20.0.5/24]}], firewall: {enabled: true, rules: [{service: web, sources: [10.0.0.0/8]}]}}}}}
+- {name: full-sans-adresse, valid: false, doc: {network: {full: {ethernets: [{name: ens192}]}}}}
+- {name: full-deux-passerelles, valid: false, doc: {network: {full: {ethernets: [{name: ens192, addresses: [10.0.0.2/24], gateway4: 10.0.0.254}, {name: ens224, addresses: [10.1.0.2/24], gateway4: 10.1.0.254}]}}}}
+- {name: full-vlan-parent-absent, valid: false, doc: {network: {full: {ethernets: [{name: ens192, dhcp4: true}], vlans: [{name: ens9.3, id: 3, link: ens9}]}}}}
+- {name: full-pare-feu-sans-web, valid: false, doc: {network: {full: {ethernets: [{name: ens192, dhcp4: true}], firewall: {enabled: true, rules: [{service: ssh}]}}}}}
+- {name: full-nom-double, valid: false, doc: {network: {full: {ethernets: [{name: ens192, dhcp4: true}, {name: ens192}]}}}}
+- {name: full-mtu, valid: false, doc: {network: {full: {ethernets: [{name: ens192, dhcp4: true, mtu: 10000}]}}}}
+- {name: full-route-fausse, valid: false, doc: {network: {full: {ethernets: [{name: ens192, dhcp4: true, routes: [{to: pas-un-reseau, via: 10.0.0.1}]}]}}}}
+- {name: admin-ok, valid: true, doc: {admin: {username: kstore-admin, password_hash: "scrypt$15$8$1$a3N0b3JlLWV4ZW1wbGUtMQ==$tGuFVduF+BMkrmiGYTVWjQmtAYJVh4cd2lRQyknkY3M="}}}
+- {name: admin-hash-clair, valid: false, doc: {admin: {password_hash: motdepasse}}}
+- {name: admin-nom-court, valid: false, doc: {admin: {username: ab, password_hash: "scrypt$15$8$1$a3N0b3JlLWV4ZW1wbGUtMQ==$tGuFVduF+BMkrmiGYTVWjQmtAYJVh4cd2lRQyknkY3M="}}}
+- {name: console-cle-ok, valid: true, doc: {console: {ssh_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJkZXhhbXBsZWtleWV4YW1wbGVrZXlleGFtcGxlaw admin@pc"]}}}
+- {name: console-cle-fausse, valid: false, doc: {console: {ssh_keys: ["pas une cle"]}}}
+- {name: install-miroir-ok, valid: true, doc: {install: {disks: [/dev/sdb, /dev/sdc], mirror: true, language: en, keyboard: us}}}
+- {name: install-miroir-un-disque, valid: false, doc: {install: {disks: [/dev/sdb], mirror: true}}}
+- {name: install-deux-disques-sans-miroir, valid: false, doc: {install: {disks: [/dev/sdb, /dev/sdc]}}}
+- {name: install-disque-faux, valid: false, doc: {install: {disks: [/etc/passwd]}}}
+- {name: install-clavier-faux, valid: false, doc: {install: {keyboard: "FR!"}}}
+- {name: oidc-ok, valid: true, doc: {directory: {oidc: {enabled: true, issuer: "https://sso.exemple.lan/realms/x", roles: {admin: [dl-fc]}}}}}
+- {name: oidc-active-sans-issuer, valid: false, doc: {directory: {oidc: {enabled: true}}}}
+- {name: oidc-http, valid: false, doc: {directory: {oidc: {issuer: "http://sso.exemple.lan"}}}}
+- {name: ad-ok, valid: true, doc: {directory: {ad: {realm: exemple.lan, user: administrateur, ou: "OU=nas,DC=exemple,DC=lan"}}}}
+- {name: ad-realm-faux, valid: false, doc: {directory: {ad: {realm: exemple}}}}
+- {name: ha-creer-ok, valid: true, doc: {ha: {mode: creer, cluster: cl-a, node: n1, peer: n2, local_ip: 10.9.0.1, peer_ip: 10.9.0.2, peer_mgmt: 10.0.0.3, vip: 10.20.0.10, iface: ens224, mgmt_iface: ens192, disk: /dev/disk/by-id/scsi-36000c2900000000000000000000000a1}}}
+- {name: ha-creer-incomplet, valid: false, doc: {ha: {mode: creer, cluster: cl-a, iface: ens224, mgmt_iface: ens192, disk: /dev/disk/by-id/scsi-x}}}
+- {name: ha-meme-nom, valid: false, doc: {ha: {mode: creer, cluster: cl-a, node: n1, peer: n1, local_ip: 10.9.0.1, peer_ip: 10.9.0.2, peer_mgmt: 10.0.0.3, vip: 10.20.0.10, iface: ens224, mgmt_iface: ens192, disk: /dev/disk/by-id/scsi-x}}}
+- {name: ha-aa-sans-b, valid: false, doc: {ha: {mode: creer, cluster_mode: aa, cluster: cl-a, node: n1, peer: n2, local_ip: 10.9.0.1, peer_ip: 10.9.0.2, peer_mgmt: 10.0.0.3, vip: 10.20.0.10, iface: ens224, mgmt_iface: ens192, disk: /dev/disk/by-id/scsi-x}}}
+- {name: ha-rejoindre-ok, valid: true, doc: {ha: {mode: rejoindre, iface: ens224, mgmt_iface: ens192, disk: /dev/disk/by-id/scsi-x}}}
+- {name: ha-sans-disque, valid: false, doc: {ha: {mode: rejoindre, iface: ens224, mgmt_iface: ens192}}}
+- {name: ha-dhcp, valid: false, doc: {network: {management: {mode: dhcp}}, ha: {mode: rejoindre, iface: ens224, mgmt_iface: ens192, disk: /dev/disk/by-id/scsi-x}}}
+- {name: secrets-chiffres-ok, valid: true, doc: {secrets: {kdf: scrypt-n15-r8-p1, cipher: AES-256-GCM, salt: AAAAAAAAAAAAAAAAAAAAAA==, nonce: AAAAAAAAAAAAAAAA, ct: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}}}
+- {name: secrets-en-clair, valid: false, doc: {secrets: {ad_password: secret}}}
+- {name: options-ok, valid: true, doc: {options: {wipe_disks: true}}}
+# ---- stockage (kstore/schema.py, DesiredState)
+- {name: st-zfs-ok, valid: true, doc: {storage: {zpools: [{name: tank, layout: mirror, disks: [/dev/disk/by-id/a, /dev/disk/by-id/b]}], volumes: [{name: data, zpool: tank, fs: zfs}], nfs_exports: [{volume: data, clients: [{host: 10.0.0.0/24}]}], smb_shares: [{name: Data, volume: data}]}}}
+- {name: st-raid5-deux-disques, valid: false, doc: {storage: {raids: [{name: md0, level: "5", disks: [/dev/disk/by-id/a, /dev/disk/by-id/b]}]}}}
+- {name: st-raid-disque-faux, valid: false, doc: {storage: {raids: [{name: md0, level: "1", disks: [/dev/sda, /dev/sdb]}]}}}
+- {name: st-raid-disque-double, valid: false, doc: {storage: {raids: [{name: md0, level: "1", disks: [/dev/disk/by-id/a, /dev/disk/by-id/a]}]}}}
+- {name: st-zpool-raidz2-3, valid: false, doc: {storage: {zpools: [{name: tank, layout: raidz2, disks: [/dev/disk/by-id/a, /dev/disk/by-id/b, /dev/disk/by-id/c]}]}}}
+- {name: st-zpool-drbd-multi, valid: false, doc: {storage: {zpools: [{name: tank, layout: mirror, disks: [/dev/drbd/by-res/kha/0, /dev/disk/by-id/b]}]}}}
+- {name: st-disque-deux-fois, valid: false, doc: {storage: {raids: [{name: md0, level: "1", disks: [/dev/disk/by-id/a, /dev/disk/by-id/b]}], zpools: [{name: tank, layout: stripe, disks: [/dev/disk/by-id/a]}]}}}
+- {name: st-lvm-ok, valid: true, doc: {storage: {raids: [{name: md0, level: "1", disks: [/dev/disk/by-id/a, /dev/disk/by-id/b]}], volume_groups: [{name: vg0, pvs: [/dev/md/md0], thin_pool: {size_gib: 10}}], volumes: [{name: v1, vg: vg0, size_gib: 5, thin: true}], snapshot_policies: [{name: p1, volume: v1, schedule: daily, keep: 7}], quotas: [{volume: v1, subpath: equipe, project_id: 1001, soft_gib: 1, hard_gib: 2}]}}}
+- {name: st-pv-raid-absent, valid: false, doc: {storage: {volume_groups: [{name: vg0, pvs: [/dev/md/md9]}]}}}
+- {name: st-volume-deux-supports, valid: false, doc: {storage: {volume_groups: [{name: vg0, pvs: [/dev/disk/by-id/a]}], volumes: [{name: v1, vg: vg0, disk: /dev/disk/by-id/b, size_gib: 1}]}}}
+- {name: st-volume-lvm-sans-taille, valid: false, doc: {storage: {volume_groups: [{name: vg0, pvs: [/dev/disk/by-id/a]}], volumes: [{name: v1, vg: vg0}]}}}
+- {name: st-fin-sans-pool, valid: false, doc: {storage: {volume_groups: [{name: vg0, pvs: [/dev/disk/by-id/a]}], volumes: [{name: v1, vg: vg0, size_gib: 1, thin: true}]}}}
+- {name: st-zvol-sans-taille, valid: false, doc: {storage: {zpools: [{name: tank, layout: stripe, disks: [/dev/disk/by-id/a]}], volumes: [{name: v1, zpool: tank, fs: none}]}}}
+- {name: st-zfs-sur-lvm, valid: false, doc: {storage: {volume_groups: [{name: vg0, pvs: [/dev/disk/by-id/a]}], volumes: [{name: v1, vg: vg0, size_gib: 1, fs: zfs}]}}}
+- {name: st-export-volume-absent, valid: false, doc: {storage: {nfs_exports: [{volume: x, clients: [{host: "*"}]}]}}}
+- {name: st-nfs-client-faux, valid: false, doc: {storage: {volumes: [{name: v1, disk: /dev/disk/by-id/a}], nfs_exports: [{volume: v1, clients: [{host: "a b"}]}]}}}
+- {name: st-subpath-remonte, valid: false, doc: {storage: {volumes: [{name: v1, disk: /dev/disk/by-id/a}], nfs_exports: [{volume: v1, subpath: ../etc, clients: [{host: "*"}]}]}}}
+- {name: st-smb-nom-reserve, valid: false, doc: {storage: {volumes: [{name: v1, disk: /dev/disk/by-id/a}], smb_shares: [{name: homes, volume: v1}]}}}
+- {name: st-smb-double-casse, valid: false, doc: {storage: {volumes: [{name: v1, disk: /dev/disk/by-id/a}], smb_shares: [{name: Data, volume: v1}, {name: data, volume: v1}]}}}
+- {name: st-shadow-sans-politique, valid: false, doc: {storage: {volumes: [{name: v1, disk: /dev/disk/by-id/a}], smb_shares: [{name: Data, volume: v1, shadow_copy: true}]}}}
+- {name: st-iscsi-ok, valid: true, doc: {storage: {zpools: [{name: tank, layout: stripe, disks: [/dev/disk/by-id/a]}], volumes: [{name: lun0, zpool: tank, fs: none, size_gib: 4}], iscsi_targets: [{iqn: "iqn.2026-11.lan.kstore:t1", luns: [{lun: 0, volume: lun0}], acls: [{initiator: "iqn.1998-01.com.vmware:esx1", luns: [0]}], auth: chap, chap_user: esx, chap_secret: chap-esx}]}}}
+- {name: st-iscsi-chap-incomplet, valid: false, doc: {storage: {iscsi_targets: [{iqn: "iqn.2026-11.lan.kstore:t1", auth: chap}]}}}
+- {name: st-iscsi-lun-double, valid: false, doc: {storage: {zpools: [{name: tank, layout: stripe, disks: [/dev/disk/by-id/a]}], volumes: [{name: l0, zpool: tank, fs: none, size_gib: 4}, {name: l1, zpool: tank, fs: none, size_gib: 4}], iscsi_targets: [{iqn: "iqn.2026-11.lan.kstore:t1", luns: [{lun: 0, volume: l0}, {lun: 0, volume: l1}]}]}}}
+- {name: st-iscsi-acl-lun-absente, valid: false, doc: {storage: {iscsi_targets: [{iqn: "iqn.2026-11.lan.kstore:t1", acls: [{initiator: "iqn.1998-01.com.vmware:esx1", luns: [3]}]}]}}}
+- {name: st-iscsi-portail-faux, valid: false, doc: {storage: {iscsi_targets: [{iqn: "iqn.2026-11.lan.kstore:t1", portals: [999.1.1.1]}]}}}
+- {name: st-lun-volume-fs, valid: false, doc: {storage: {volumes: [{name: v1, disk: /dev/disk/by-id/a}], iscsi_targets: [{iqn: "iqn.2026-11.lan.kstore:t1", luns: [{lun: 0, volume: v1}]}]}}}
+- {name: st-bloc-deux-exports, valid: false, doc: {storage: {zpools: [{name: tank, layout: stripe, disks: [/dev/disk/by-id/a]}], volumes: [{name: l0, zpool: tank, fs: none, size_gib: 4}], iscsi_targets: [{iqn: "iqn.2026-11.lan.kstore:t1", luns: [{lun: 0, volume: l0}]}], nvme_subsystems: [{nqn: "nqn.2026-11.lan.kstore:s1", namespaces: [{nsid: 1, volume: l0}]}]}}}
+- {name: st-nvme-hote-faux, valid: false, doc: {storage: {nvme_subsystems: [{nqn: "nqn.2026-11.lan.kstore:s1", hosts: [pas-un-nqn]}]}}}
+- {name: st-user-groupe-absent, valid: false, doc: {storage: {users: [{name: alice, uid: 10001, groups: [compta]}]}}}
+- {name: st-user-ok, valid: true, doc: {storage: {groups: [{name: compta, gid: 10001}], users: [{name: alice, uid: 10001, groups: [compta], primary_group: compta}]}}}
+- {name: st-uid-double, valid: false, doc: {storage: {users: [{name: alice, uid: 10001}, {name: bob, uid: 10001}]}}}
+- {name: st-quota-douce-sup, valid: false, doc: {storage: {volumes: [{name: v1, disk: /dev/disk/by-id/a}], quotas: [{volume: v1, subpath: x, project_id: 1001, soft_gib: 5, hard_gib: 2}]}}}
+- {name: st-quota-sur-zfs, valid: false, doc: {storage: {zpools: [{name: tank, layout: stripe, disks: [/dev/disk/by-id/a]}], volumes: [{name: v1, zpool: tank, fs: zfs}], quotas: [{volume: v1, subpath: x, project_id: 1001, soft_gib: 1, hard_gib: 2}]}}}
+- {name: st-politique-sur-disque, valid: false, doc: {storage: {volumes: [{name: v1, disk: /dev/disk/by-id/a}], snapshot_policies: [{name: p1, volume: v1, schedule: daily, keep: 7}]}}}
+- {name: st-service-double, valid: false, doc: {storage: {services: [{name: nfs, enabled: true}, {name: nfs, enabled: false}]}}}
+- {name: st-syslog-ok, valid: true, doc: {storage: {syslog: {host: syslog.exemple.lan, port: 6514, protocol: tls}}}}
+- {name: st-syslog-ca-sans-tls, valid: false, doc: {storage: {syslog: {host: 10.0.0.9, ca: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}}}}
+- {name: st-syslog-hote-faux, valid: false, doc: {storage: {syslog: {host: "a..b"}}}}
+- {name: st-smb-interface-fausse, valid: false, doc: {storage: {smb_globals: {interfaces: ["eth 0"]}}}}
+- {name: st-nfs-listen-ok, valid: true, doc: {storage: {nfs_globals: {listen: 10.0.0.5, versions: ["4.2"]}}}}

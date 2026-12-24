@@ -15,6 +15,8 @@ nœud continue).
   connexions établies continuent d'émettre (banc 2026-12-20 : 3 écritures acquittées 1 s après le retrait). Aucune
   écriture acquittée n'est perdue. Le démon kstore-ha rend ensuite la ressource (démontage, DRBD Secondary).
 
+- Le pair est noté en maintenance coupée (ha-state « pairs_coupes ») : rend 5 tout de suite (maintenance voulue).
+
 Réponse du témoin : fichier TEMOIN_VU écrit par le démon kstore-ha à chaque réponse reçue.
 
 3 nœuds (mode « n3 », 2026-12-20) : pas de témoin, les deux autres nœuds en tiennent lieu (fichier NOEUDS_VU du démon).
@@ -112,6 +114,13 @@ def main() -> int:
     t0 = time.time()
     from kstore.agent import ha
     c = ha.conf()
+    # pair en maintenance, réplication et lien HA coupés volontairement (noté sur disque, 2026-12-24) : sa copie est
+    # forcément plus ancienne et il refuse toute promotion ; ce nœud continue sans attendre (après son propre
+    # redémarrage, le fichier du démon n'existe plus et le témoin peut manquer : sans cette règle, il s'isolerait)
+    p = (ha.partenaire(c, r) if c.get('mode') == 'n3' else c.get('peer')) if c else None
+    if p and p in (ha.state().get('pairs_coupes') or []):
+        journal(f'{r} : {p} en maintenance (réplication et lien HA coupés volontairement) : écritures reprises')
+        return 5
     if c and c.get('mode') == 'n3':
         return main_n3(r, c, t0)
     journal(f'{r} : pair perdu, écritures gelées le temps de consulter le témoin')

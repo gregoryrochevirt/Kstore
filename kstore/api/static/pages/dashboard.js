@@ -22,7 +22,7 @@
   const ROLE = { system: ['Système', 'off'], pv: ['LVM', 'acc'], raid: ['RAID', 'acc'], zfs: ['ZFS', 'acc'], volume: ['Volume', 'acc'], free: ['Libre', 'ok'], signature: ['Signature', 'warn'] };
   const SVC_ICON = { nfs: 'folder-tree', smb: 'folder-tree', iscsi: 'target', nvmet: 'zap' };
   const SVC_SEC = { nfs: 'shares', smb: 'shares', iscsi: 'block', nvmet: 'block' };
-  const ALERT_ROUTE = { volumes: 'volumes', disks: 'disks', shares: 'shares', block: 'block', network: 'network', updates: 'updates', system: 'system', directory: 'directory' };
+  const ALERT_ROUTE = { volumes: 'volumes', disks: 'disks', shares: 'shares', block: 'block', network: 'network', updates: 'updates', system: 'system', directory: 'directory', agregat: 'agregat' };
   const OP_ICON = (op) => /^login|logout/.test(op) ? 'log-in' : /^apply/.test(op) ? 'play' : /snapshot/.test(op) ? 'history' : /update|kstore/.test(op) ? 'circle-arrow-up'
     : /network/.test(op) ? 'network' : /directory|ad\./.test(op) ? 'building-2' : /disk/.test(op) ? 'hard-drive' : /token|oidc|access|tls/.test(op) ? 'shield-check' : 'activity';
 

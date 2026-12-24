@@ -13,13 +13,14 @@ import uuid
 
 from ..schema import SRV, AclEntry, DesiredState, SmbShare
 from .plan import PlanError, Step, Unit
-from .sysrun import CmdError, fault, read, run, systemctl, unit_props, write_atomic
+from .sysrun import CmdError, fault, log, read, run, systemctl, unit_props, write_atomic
 
 EXPORTS = '/etc/exports.d/kstore.exports'
 NFS_CONF = '/etc/nfs.conf.d/kstore.conf'
 SMB_CONF = '/etc/samba/smb.conf'
 DIRECTORY = '/etc/kstore/directory.json'
 SNAPROOT = f'{SRV}/.snap'
+RECYCLE_DIR = '.corbeille'
 
 
 # --------------------------------------------------------------------------------------------- NFS
@@ -210,18 +211,30 @@ def share_params(state: DesiredState, s: SmbShare) -> list[tuple[str, str]]:
         vfs.append('acl_xattr')
     if s.shadow_copy:
         vfs.append('shadow_copy2')
+        # noms des snapshots kstore (storage.snap_stamp, UTC) : ZFS <pool>/<vol>@GMT-AAAA.MM.JJ-hh.mm.ss (lus dans
+        # .zfs/snapshot, relatif au point de montage du volume) ; LVM fin : montés en lecture seule sous
+        # /srv/kstore/.snap/<vol>/@GMT-… (chemin absolu). Partage sur un sous-dossier : shadow:snapsharepath = chemin
+        # du partage dans le snapshot (incompatible avec shadow:basedir, d'où son absence, vfs_shadow_copy2(8)).
         if v.zpool:
             p += [('shadow:snapdir', '.zfs/snapshot'), ('shadow:format', 'GMT-%Y.%m.%d-%H.%M.%S')]
         else:
-            p += [('shadow:snapdir', f'{SNAPROOT}/{v.name}'), ('shadow:basedir', v.mountpoint),
-                  ('shadow:format', '@GMT-%Y.%m.%d-%H.%M.%S')]
+            p += [('shadow:snapdir', f'{SNAPROOT}/{v.name}'), ('shadow:format', '@GMT-%Y.%m.%d-%H.%M.%S')]
         p += [('shadow:sort', 'desc'), ('shadow:localtime', 'no')]
         if s.subpath:
             p.append(('shadow:snapsharepath', s.subpath))
     if s.recycle:
         vfs.append('recycle')
-        p += [('recycle:repository', '.corbeille/%U'), ('recycle:keeptree', 'yes'), ('recycle:versions', 'yes'),
-              ('recycle:touch', 'yes'), ('recycle:directory_mode', '0770')]
+        # recycle:touch : date d'accès = date de suppression, lue par la purge quotidienne (recycle_purge) ;
+        # .corbeille créée par kstore en 1777 sans ACL (_corbeille_racine), puis un dossier 0700 par utilisateur :
+        # chacun ne voit que ses propres fichiers supprimés
+        p += [('recycle:repository', f'{RECYCLE_DIR}/%U'), ('recycle:keeptree', 'yes'), ('recycle:versions', 'yes'),
+              ('recycle:touch', 'yes'), ('recycle:directory_mode', '0700')]
+        if s.recycle_exclude:
+            p.append(('recycle:exclude', ','.join(s.recycle_exclude)))
+        if s.recycle_exclude_dir:
+            p.append(('recycle:exclude_dir', ','.join(s.recycle_exclude_dir)))
+        if s.recycle_maxsize_mib:
+            p.append(('recycle:maxsize', str(s.recycle_maxsize_mib << 20)))
     if s.audit:
         vfs.append('full_audit')
         p += [('full_audit:prefix', '%u|%I|%S'), ('full_audit:success', 'connect disconnect mkdirat renameat unlinkat'),
@@ -236,6 +249,67 @@ def share_params(state: DesiredState, s: SmbShare) -> list[tuple[str, str]]:
         if wr and s.read_only:
             p.append(('write list', ' '.join(wr)))
     return [(k, val) for k, val in p if val != '' or k == 'vfs objects']
+
+
+def share_path(state: DesiredState, s: SmbShare) -> str:
+    v = next(x for x in state.volumes if x.name == s.volume)
+    return f'{v.mountpoint}/{s.subpath}'.rstrip('/') if s.subpath else v.mountpoint
+
+
+def _corbeille_racine(path: str):
+    """Dossier .corbeille d'un partage : root, 1777 (chacun y crée son dossier, sans pouvoir toucher à celui des
+    autres), sans ACL héritée de la racine du partage (sinon les groupes du partage verraient toutes les corbeilles)."""
+    d = f'{path}/{RECYCLE_DIR}'
+    if os.path.islink(d):
+        raise PlanError(f'{d} : lien symbolique refusé')
+    os.makedirs(d, exist_ok=True)
+    st = os.lstat(d)
+    if st.st_uid != 0 or (st.st_mode & 0o7777) != 0o1777 or current_acl(d).count(':') > 6:
+        run(['setfacl', '-b', '-k', d], check=False)
+        os.chown(d, 0, 0)
+        os.chmod(d, 0o1777)
+
+
+def recycle_purge(state: DesiredState, now: float | None = None) -> dict:
+    """Purge quotidienne des corbeilles (minuterie kstore-recycle.timer) : fichiers supprimés depuis plus de
+    recycle_days jours (date d'accès posée à la suppression par recycle:touch), puis dossiers vides. Jamais de
+    lien suivi ; rien hors de <partage>/.corbeille."""
+    import time as _t
+    now = now or _t.time()
+    out = {}
+    for s in state.smb_shares:
+        if not s.recycle or not s.recycle_days:
+            continue
+        racine = f'{share_path(state, s)}/{RECYCLE_DIR}'
+        if not os.path.isdir(racine) or os.path.islink(racine):
+            continue
+        limite = now - s.recycle_days * 86400
+        n = octets = 0
+        for d, dirs, files in os.walk(racine, topdown=False):
+            for f in files:
+                p = os.path.join(d, f)
+                try:
+                    st = os.lstat(p)
+                    if st.st_atime < limite:
+                        os.unlink(p)
+                        n += 1
+                        octets += st.st_size
+                except FileNotFoundError:
+                    pass
+            if d != racine and os.path.dirname(d) != racine:     # arborescence recréée par keeptree, vide
+                try:
+                    if not os.listdir(d):
+                        os.rmdir(d)
+                except OSError:
+                    pass
+            for x in dirs:      # liens symboliques vers des dossiers : listés dans dirs, jamais parcourus
+                p = os.path.join(d, x)
+                if os.path.islink(p) and os.lstat(p).st_atime < limite:
+                    os.unlink(p)
+        out[s.name] = {'fichiers': n, 'octets': octets, 'jours': s.recycle_days}
+        if n:
+            log(f'corbeille {s.name} : {n} fichier(s) de plus de {s.recycle_days} j purgé(s) ({octets} octets)')
+    return out
 
 
 def render_registry(state: DesiredState) -> str:
@@ -337,6 +411,8 @@ def plan_smb(desired: DesiredState) -> list[Unit]:
             for s in desired.smb_shares:
                 v = vols[s.volume]
                 os.makedirs(f'{v.mountpoint}/{s.subpath}'.rstrip('/') if s.subpath else v.mountpoint, exist_ok=True)
+                if s.recycle:
+                    _corbeille_racine(share_path(desired, s))
             if conf != have_conf:
                 tmp = '/etc/samba/.smb.conf.kstore-new'
                 write_atomic(tmp, conf)
@@ -456,5 +532,5 @@ def directory_principals(prefix: str = '') -> list[dict]:
     return out[:200]
 
 
-__all__ = ['plan_nfs', 'plan_smb', 'render_exports', 'render_smb_conf', 'render_registry', 'smb_status',
+__all__ = ['plan_nfs', 'plan_smb', 'recycle_purge', 'share_path', 'render_exports', 'render_smb_conf', 'render_registry', 'smb_status',
            'nfs_clients', 'directory_principals', 'exportfs_state', 'directory', 'CmdError']

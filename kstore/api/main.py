@@ -22,15 +22,16 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..schema import DesiredState
-from . import agent, auth, backup, dashboard, db, updates
+from . import agent, alertes, auth, backup, dashboard, db, updates
 from .auth import User, need
 
 STATIC = os.path.join(os.path.dirname(__file__), 'static')
 app = FastAPI(title='kstore', version=__version__, docs_url='/api/docs', openapi_url='/api/openapi.json',
               redoc_url=None)
 app.mount('/static', StaticFiles(directory=STATIC), name='static')
+app.include_router(alertes.router)      # alertes par e-mail, /metrics (kstore/api/alertes.py)
 
-OPERATOR_SECTIONS = {'nfs_exports', 'smb_shares', 'quotas', 'snapshot_policies'}
+OPERATOR_SECTIONS = {'nfs_exports', 'smb_shares', 'quotas', 'user_quotas', 'snapshot_policies'}
 
 
 def ip(request: Request) -> str:
@@ -100,8 +101,12 @@ _setup: dict[str, dict] = {}
 
 @app.get('/api/setup/status')
 def setup_status():
-    return {'needs_enrollment': not db.q('SELECT 1 FROM local_admin LIMIT 1'), 'hostname': socket.gethostname(),
-            'oidc': auth.oidc_cfg()['enabled']}
+    besoin = not db.q('SELECT 1 FROM local_admin LIMIT 1')
+    pending = db.get_setting('pending-admin') if besoin else None
+    return {'needs_enrollment': besoin, 'hostname': socket.gethostname(), 'oidc': auth.oidc_cfg()['enabled'],
+            # compte admin défini par le fichier de configuration (1.7.0) : identifiant + mot de passe du fichier au
+            # lieu du code d'enrôlement, puis enrôlement du TOTP
+            'pending_admin': (pending or {}).get('username')}
 
 
 @app.post('/api/setup/start')
@@ -109,6 +114,20 @@ def setup_start(request: Request, body: dict = Body(...)):
     auth.throttle(ip(request))
     if db.q('SELECT 1 FROM local_admin LIMIT 1'):
         raise HTTPException(409, 'un compte admin local existe déjà')
+    pending = db.get_setting('pending-admin')
+    if pending and body.get('username') is not None:
+        # compte défini par le fichier de configuration : ses identifiant et mot de passe remplacent le code
+        if str(body.get('username')) != pending['username'] or \
+                not auth.check_password(str(body.get('password', '')), pending['pw_hash']):
+            auth.fail(ip(request))
+            db.audit('?', ip(request), 'setup.start', pending['username'], result='mot de passe refusé')
+            raise HTTPException(401, 'identifiant ou mot de passe du fichier de configuration incorrect')
+        tok = secrets.token_urlsafe(24)
+        sec = auth.totp_new()
+        _setup[tok] = {'totp': sec, 'exp': time.time() + 900, 'pending': pending}
+        uri = auth.otpauth_uri(sec, pending['username'], socket.gethostname())
+        return {'setup_token': tok, 'totp_secret': sec, 'otpauth_uri': uri, 'qr_svg': auth.qr_svg(uri),
+                'username': pending['username'], 'pending': True}
     code = db.read_secret('enroll-code')
     given = str(body.get('code', '')).strip().upper()
     if not code or not secrets.compare_digest(code, given):
@@ -127,20 +146,26 @@ def setup_finish(request: Request, response: Response, body: dict = Body(...)):
     s = _setup.get(str(body.get('setup_token', '')))
     if not s or s['exp'] < time.time():
         raise HTTPException(400, 'session d\'enrôlement expirée')
-    user = str(body.get('username', 'kstore-admin'))
-    pw = str(body.get('password', ''))
-    if not re.fullmatch(r'[a-z][a-z0-9_-]{2,31}', user):
-        raise HTTPException(400, 'identifiant : minuscules, 3 à 32 caractères')
-    if len(pw) < 12:
-        raise HTTPException(400, 'mot de passe : 12 caractères minimum')
+    pending = s.get('pending')
+    if pending:
+        user, pw_hash = pending['username'], pending['pw_hash']
+    else:
+        user = str(body.get('username', 'kstore-admin'))
+        pw = str(body.get('password', ''))
+        if not re.fullmatch(r'[a-z][a-z0-9_-]{2,31}', user):
+            raise HTTPException(400, 'identifiant : minuscules, 3 à 32 caractères')
+        if len(pw) < 12:
+            raise HTTPException(400, 'mot de passe : 12 caractères minimum')
+        pw_hash = auth.hash_password(pw)
     if not auth.totp_check(s['totp'], str(body.get('totp', '')), user + ':setup'):
         raise HTTPException(400, 'code TOTP incorrect : vérifier l\'heure du téléphone')
     db.write_secret(f'totp-{user}', s['totp'])
-    db.x('INSERT INTO local_admin(username, pw_hash, created) VALUES(?,?,?)', (user, auth.hash_password(pw),
-                                                                                int(time.time())))
+    db.x('INSERT INTO local_admin(username, pw_hash, created) VALUES(?,?,?)', (user, pw_hash, int(time.time())))
     db.delete_secret('enroll-code')
+    db.x("DELETE FROM setting WHERE key='pending-admin'")
     _setup.clear()
-    db.audit(user, ip(request), 'setup.finish', user, {'compte': 'admin local de secours'})
+    db.audit(user, ip(request), 'setup.finish', user, {'compte': 'admin local de secours',
+                                                      'origine': 'fichier de configuration' if pending else 'assistant'})
     u = User(sub=f'local:{user}', name=user, role='admin', source='local', auth_time=int(time.time()))
     auth.set_session(response, u)
     return {'ok': True}
@@ -247,8 +272,30 @@ def _check_operator(u: User, new: DesiredState):
             raise HTTPException(403, f'le rôle Opérateur ne peut pas modifier « {k} »')
 
 
+def _revisions_maintenance(ops: list | None = None):
+    """Assistants de disques (remplacement, agrandissement) : chaque changement de l'état appliqué fait par le moteur
+    (nouveau disque dans la liste d'un RAID / pool, volume étendu) devient une révision, une seule fois."""
+    try:
+        ops = ops if ops is not None else agent.call('storage.maintenance', timeout=10)['ops']
+    except agent.AgentError:
+        return
+    faites = db.get_setting('maintenance-revisions', []) or []
+    for op in sorted(ops, key=lambda o: o['created']):
+        cle = f"{op['id']}:{op.get('desired_changes', 0)}"
+        if not op.get('desired_changes') or cle in faites:
+            continue
+        d = agent.call('applied', timeout=10)
+        quoi = {'replace': 'remplacement de disque', 'expand': 'agrandissement'}.get(op['type'], op['type'])
+        rid = db.add_revision(f"assistant ({op['actor']})", f"{quoi} sur {op['target']}", d, {},
+                              {'result': 'applied', 'maintenance': op['id']}, 'applied')
+        db.audit(op['actor'], '-', 'storage.revision', f'révision {rid}', {'assistant': op['id'], 'cible': op['target']})
+        faites = (faites + [cle])[-200:]
+        db.set_setting('maintenance-revisions', faites)
+
+
 @app.get('/api/state')
 def get_state(u: User = Depends(need('reader'))):
+    _revisions_maintenance()
     return {'desired': _current_desired(), 'revision': (db.latest_revision('applied') or {}).get('id')}
 
 
@@ -372,6 +419,10 @@ def dashboard_get(u: User = Depends(need('reader'))):
         ha_st = agent.http('ha.status')
     except agent.AgentError:
         ha_st = {}
+    try:
+        agg = agent.call('agg.status', timeout=60)
+    except agent.AgentError:
+        agg = {}
     rev = db.latest_revision('applied') or {}
     return dashboard.digest(
         obs=obs, disks=disks, smart=_smart_physiques(disks), desired=_current_desired(), host=agent.http('host.info'),
@@ -379,7 +430,7 @@ def dashboard_get(u: User = Depends(need('reader'))):
         sessions={'smb': smb or {}, 'nfs': agent.call('nfs.clients'), 'iscsi': iscsi},
         activity=db.q('SELECT ts, actor, op, object, result FROM audit_event ORDER BY id DESC LIMIT 8'),
         revision={k: rev.get(k) for k in ('id', 'ts', 'actor', 'reason', 'status')} if rev else None,
-        version=__version__, ha=ha_st)
+        version=__version__, ha=ha_st, agregat=agg)
 
 
 # ============================================================================================== disques / snapshots
@@ -576,11 +627,43 @@ def ha_noeud(request: Request, body: dict = Body(...), u: User = Depends(need('a
     return {'ok': True}
 
 
+@app.get('/api/ha/drbd')
+def ha_drbd(u: User = Depends(need('reader'))):
+    return agent.http('ha.drbd')
+
+
+@app.put('/api/ha/drbd')
+def ha_drbd_set(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Réglages de performance de la réplication DRBD (persistants, recopiés sur le pair, appliqués à chaud)."""
+    reg = body.get('reglages')
+    if not isinstance(reg, dict):
+        raise HTTPException(400, 'réglages attendus')
+    r = agent.http('ha.drbd_set', {'reglages': reg}, actor(u), timeout=120)
+    db.audit(actor(u), ip(request), 'ha.drbd', '', r.get('reglages'))
+    return r
+
+
 @app.post('/api/ha/maintenance')
 def ha_maintenance(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Entrée / sortie de maintenance : refus immédiat si impossible, sinon la procédure démarre dans le démon et ses
+    étapes (bascule, réplication, lien HA / lien HA, synchro, activation) se suivent dans GET /api/ha (daemon.proc)."""
     on = bool(body.get('on'))
-    r = _ha_ctl('maintenance', {'on': on}, timeout=600)
+    r = _ha_ctl('maintenance', {'on': on}, timeout=60)
     db.audit(actor(u), ip(request), 'ha.maintenance', 'on' if on else 'off')
+    return r
+
+
+@app.post('/api/ha/arret')
+def ha_arret(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Arrêt propre du cluster (dernier nœud en service, les autres en maintenance) : nom du cluster + TOTP."""
+    st = agent.http('ha.status')
+    if not st.get('enabled'):
+        raise HTTPException(400, 'haute disponibilité non configurée')
+    if body.get('confirm') != st.get('cluster'):
+        raise HTTPException(400, 'confirmation : saisir le nom du cluster')
+    auth.require_reauth(u, body.get('totp'))
+    r = _ha_ctl('arret', timeout=60)
+    db.audit(actor(u), ip(request), 'ha.arret', str(st.get('cluster')))
     return r
 
 
@@ -603,6 +686,71 @@ def ha_force(request: Request, body: dict = Body(...), u: User = Depends(need('a
     auth.require_reauth(u, body.get('totp'))
     r = _ha_ctl('force', timeout=900)
     db.audit(actor(u), ip(request), 'ha.force', '')
+    return r
+
+
+# ---------------------------------------------------------------------------------------------- agrégation de capacité
+@app.get('/api/agregat')
+def agregat_get(u: User = Depends(need('reader'))):
+    """Tête : membres (sessions iSCSI, état, perte depuis) ; membre : cibles d'export vers une tête."""
+    return agent.http('agg.status', timeout=60)
+
+
+@app.post('/api/agregat/preparer')
+def agregat_preparer(request: Request, u: User = Depends(need('admin'))):
+    """Tête : nom d'initiateur iSCSI propre à ce nœud (à donner aux membres pour leur ACL)."""
+    r = agent.http('agg.prepare', {}, actor(u), timeout=120)
+    db.audit(actor(u), ip(request), 'agregat.preparer', r.get('initiator', ''))
+    return r
+
+
+@app.post('/api/agregat/membres')
+def agregat_membres(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Tête : connexion aux LUN des membres (jetons collés), usage « simple » ou « ha ». TOTP : une seule fois pour
+    tous les jetons (un code TOTP ne sert qu'une fois)."""
+    auth.require_reauth(u, body.get('totp'))
+    jetons = body.get('jetons')
+    use = str(body.get('usage', ''))
+    if not isinstance(jetons, list) or not 1 <= len(jetons) <= 16 or not all(isinstance(j, str) and len(j) <= 4000
+                                                                             for j in jetons):
+        raise HTTPException(400, 'jetons : liste de 1 à 16 jetons membre')
+    if use not in ('simple', 'ha'):
+        raise HTTPException(400, 'usage : simple ou ha')
+    a = actor(u)
+
+    def fn(log):
+        out = []
+        for j in jetons:
+            r = agent.call('agg.member_add', {'jeton': j.strip(), 'usage': use}, a, on_log=log, timeout=600)
+            out.append(r['member'])
+        return {'members': out}
+
+    def done(j):
+        db.audit(a, ip(request), 'agregat.membres', use, {'members': [m.get('name') for m in
+                                                                     ((j.get('result') or {}).get('members') or [])]},
+                 result=j['state'])
+    return {'job': agent.job('agg.member_add', a, fn, done)}
+
+
+@app.post('/api/agregat/membres/retirer')
+def agregat_retirer(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    nom = str(body.get('name', ''))
+    if body.get('confirm') != nom:
+        raise HTTPException(400, 'confirmation : saisir le nom du membre')
+    auth.require_reauth(u, body.get('totp'))
+    r = agent.http('agg.member_remove', {'name': nom}, actor(u), timeout=300)
+    db.audit(actor(u), ip(request), 'agregat.retirer', nom)
+    return r
+
+
+@app.post('/api/agregat/jeton-membre')
+def agregat_jeton_membre(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Membre : jeton à coller sur la tête. Il contient le secret CHAP de la cible : TOTP exigé, audit."""
+    auth.require_reauth(u, body.get('totp'))
+    iqn = str(body.get('iqn', ''))
+    adr = body.get('address') or None
+    r = agent.http('agg.member_token', {'iqn': iqn, 'address': str(adr) if adr else None}, actor(u))
+    db.audit(actor(u), ip(request), 'agregat.jeton', iqn)
     return r
 
 
@@ -635,6 +783,244 @@ def snapshot_rollback(request: Request, body: dict = Body(...), u: User = Depend
     agent.http('snapshot.rollback', {'id': sid}, actor(u), timeout=900)
     db.audit(actor(u), ip(request), 'snapshot.rollback', sid)
     return {'ok': True}
+
+
+# ---------------------------------------------------------------------------------------------- stockage : assistants,
+# tâches planifiées, santé (1.7.0)
+@app.get('/api/storage/health')
+def storage_health(u: User = Depends(need('reader'))):
+    """État de santé du stockage (RAID, pools, tâches planifiées, assistants) : {ok, problems[], maintenance[]}."""
+    return agent.http('storage.health', timeout=60)
+
+
+@app.get('/api/storage/maintenance')
+def storage_maintenance(u: User = Depends(need('reader'))):
+    r = agent.http('storage.maintenance', timeout=30)
+    _revisions_maintenance(r['ops'])
+    return r
+
+
+def _cible_confirmee(body: dict, u: User) -> tuple[str, str]:
+    kind, name = str(body.get('kind', '')), str(body.get('name', ''))
+    if kind not in ('md', 'zfs') or not re.fullmatch(r'[a-z][a-z0-9-]{0,30}', name):
+        raise HTTPException(400, 'type (md ou zfs) et nom du RAID / pool requis')
+    if body.get('confirm') != name:
+        raise HTTPException(400, 'confirmation : saisir le nom du RAID ou du pool')
+    auth.require_reauth(u, body.get('totp'))
+    return kind, name
+
+
+@app.post('/api/storage/replace')
+def storage_replace(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    kind, name = _cible_confirmee(body, u)
+    old, new = str(body.get('old', '')), str(body.get('new', ''))
+    r = agent.http('storage.replace', {'kind': kind, 'name': name, 'old': old, 'new': new}, actor(u), timeout=300)
+    db.audit(actor(u), ip(request), 'storage.replace', name, {'ancien': old, 'nouveau': new, 'assistant': r['id']})
+    return r
+
+
+@app.post('/api/storage/expand')
+def storage_expand(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    kind, name = _cible_confirmee(body, u)
+    pairs = body.get('pairs') or []
+    if not isinstance(pairs, list) or len(pairs) > 32:
+        raise HTTPException(400, 'paires [ancien, nouveau] attendues')
+    pairs = [[str(x) for x in p][:2] for p in pairs if isinstance(p, list)]
+    ext = body.get('extend_volume') or None
+    r = agent.http('storage.expand', {'kind': kind, 'name': name, 'pairs': pairs,
+                                      'extend_volume': str(ext) if ext else None}, actor(u), timeout=300)
+    db.audit(actor(u), ip(request), 'storage.expand', name, {'disques': pairs, 'volume': ext, 'assistant': r['id']})
+    return r
+
+
+@app.post('/api/storage/maintenance/{oid}/cancel')
+def storage_cancel(oid: str, request: Request, u: User = Depends(need('admin'))):
+    r = agent.http('storage.cancel', {'id': oid}, actor(u))
+    db.audit(actor(u), ip(request), 'storage.cancel', r['target'], {'assistant': oid})
+    return r
+
+
+@app.post('/api/storage/maintenance/{oid}/ack')
+def storage_ack(oid: str, request: Request, u: User = Depends(need('admin'))):
+    r = agent.http('storage.ack', {'id': oid}, actor(u))
+    db.audit(actor(u), ip(request), 'storage.ack', r['target'], {'assistant': oid})
+    return r
+
+
+@app.get('/api/storage/jobs')
+def storage_jobs(u: User = Depends(need('reader'))):
+    return agent.http('storage.jobs', timeout=30)
+
+
+@app.post('/api/storage/jobs/{name}/run')
+def storage_job_run(name: str, request: Request, u: User = Depends(need('admin'))):
+    r = agent.http('job.run', {'name': name}, actor(u), timeout=120)
+    db.audit(actor(u), ip(request), 'storage.job.run', name, {'résultat': r['state'], 'détail': r['detail']},
+             result=r['state'])
+    return r
+
+
+@app.get('/api/storage/user-quotas')
+def storage_user_quotas(u: User = Depends(need('reader'))):
+    return agent.http('storage.user_quotas', timeout=60)
+# ---------------------------------------------------------------------------------------------- stockage objet S3
+@app.get('/api/s3')
+def s3_get(u: User = Depends(need('reader'))):
+    return {'service': agent.http('s3.status'), 'tls': agent.http('tls.info')}
+
+
+@app.post('/api/s3/keys')
+def s3_key_new(request: Request, u: User = Depends(need('admin'))):
+    """Nouvelle clé d'accès : le secret n'est renvoyé qu'une fois (stocké chiffré sur la machine)."""
+    r = agent.http('s3.key_new', {}, actor(u))
+    db.audit(actor(u), ip(request), 's3.key', r['access_key'])
+    return r
+
+
+# ---------------------------------------------------------------------------------------------- réplication
+@app.get('/api/repl')
+def repl_get(u: User = Depends(need('reader'))):
+    return agent.http('repl.status', timeout=60)
+
+
+@app.post('/api/repl/jeton')
+def repl_jeton(request: Request, body: dict = Body(default={}), u: User = Depends(need('admin'))):
+    """Cible : jeton d'appairage à usage unique (1 h) à coller sur le kstore source."""
+    auth.require_reauth(u, body.get('totp'))
+    r = agent.http('repl.jeton', {}, actor(u))
+    db.audit(actor(u), ip(request), 'repl.jeton', '')
+    return r
+
+
+_APPAIRAGES: dict[str, list[float]] = {}
+
+
+@app.post('/api/repl/appairer')
+def repl_appairer(request: Request, body: dict = Body(...)):
+    """Cible, sans session : une source présente le secret d'un jeton et sa clé publique (10 essais / min / adresse)."""
+    a = ip(request)
+    now = time.time()
+    t = [x for x in _APPAIRAGES.get(a, []) if now - x < 60]
+    if len(t) >= 10:
+        raise HTTPException(429, 'trop de tentatives')
+    _APPAIRAGES[a] = t + [now]
+    r = agent.http('repl.accepter', {'secret': str(body.get('secret', ''))[:64], 'source': str(body.get('source', ''))[:63],
+                                     'key': str(body.get('key', ''))[:200], 'ip': a})
+    db.audit(f'source {str(body.get("source", ""))[:63]}', a, 'repl.appairage', 'accepté')
+    return r
+
+
+def _https_epingle(adresse: str, empreinte: str, chemin: str, corps: dict, timeout: int = 20) -> dict:
+    """POST JSON vers l'API d'un autre kstore ; le certificat présenté doit avoir l'empreinte SHA-256 du jeton
+    (certificat autosigné : pas d'autorité, l'empreinte épinglée fait foi). Rien n'est envoyé avant ce contrôle."""
+    import hashlib
+    import http.client
+    import ssl
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    c = http.client.HTTPSConnection(adresse, 443, timeout=timeout, context=ctx)
+    try:
+        c.connect()
+        der = c.sock.getpeercert(binary_form=True)
+        if not der or not secrets.compare_digest(hashlib.sha256(der).hexdigest(), empreinte):
+            raise HTTPException(502, f'{adresse} : certificat différent de celui du jeton (empreinte)')
+        c.request('POST', chemin, json.dumps(corps), {'Content-Type': 'application/json'})
+        r = c.getresponse()
+        data = r.read(65536)
+        try:
+            d = json.loads(data or b'null')
+        except ValueError:
+            d = None
+        if r.status != 200:
+            raise HTTPException(502, f'{adresse} : {(d or {}).get("detail") if isinstance(d, dict) else r.status}')
+        return d
+    except OSError as e:
+        raise HTTPException(502, f'{adresse} injoignable : {e}')
+    finally:
+        c.close()
+
+
+@app.post('/api/repl/cibles')
+def repl_cible_ajout(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Source : appairage avec une cible à partir de son jeton (adresse du jeton ou adresse saisie)."""
+    auth.require_reauth(u, body.get('totp'))
+    nom = str(body.get('nom', ''))
+    if not re.fullmatch(r'[a-z][a-z0-9-]{0,30}', nom):
+        raise HTTPException(400, 'nom de la cible : minuscules, chiffres, tirets')
+    from ..agent.repl import lire_jeton
+    from ..agent.plan import PlanError
+    try:
+        j = lire_jeton(str(body.get('jeton', '')))
+    except PlanError as e:
+        raise HTTPException(400, str(e))
+    adresses = [str(body['adresse']).strip()] if body.get('adresse') else j['a']
+    if not adresses:
+        raise HTTPException(400, 'adresse de la cible : à saisir (le jeton n\'en contient pas)')
+    cle = agent.http('repl.pubkey', {}, actor(u))
+    erreurs = []
+    for adr in adresses[:8]:
+        try:
+            r = _https_epingle(adr, j['f'], '/api/repl/appairer',
+                               {'secret': j['s'], 'source': socket.gethostname(), 'key': cle})
+        except HTTPException as e:
+            erreurs.append(str(e.detail))
+            continue
+        c = agent.http('repl.cible_ajout', {'nom': nom, 'host': adr, 'port': j['p'], 'host_key': r['host_key'],
+                                            'remote': r['name']}, actor(u))
+        db.audit(actor(u), ip(request), 'repl.cible', nom, {'host': adr, 'remote': r['name']})
+        return c
+    raise HTTPException(502, 'appairage impossible : ' + ' ; '.join(erreurs))
+
+
+@app.delete('/api/repl/cibles/{nom}')
+def repl_cible_retirer(nom: str, request: Request, u: User = Depends(need('admin'))):
+    r = agent.http('repl.cible_retirer', {'nom': nom}, actor(u))
+    db.audit(actor(u), ip(request), 'repl.cible.retrait', nom)
+    return r
+
+
+@app.post('/api/repl/cibles/{nom}/test')
+def repl_cible_test(nom: str, u: User = Depends(need('admin'))):
+    return agent.http('repl.cible_test', {'nom': nom}, actor(u), timeout=60)
+
+
+@app.post('/api/repl/sources/{nom}/retirer')
+def repl_source_retirer(nom: str, request: Request, body: dict = Body(default={}), u: User = Depends(need('admin'))):
+    auth.require_reauth(u, body.get('totp'))
+    r = agent.http('repl.source_retirer', {'nom': nom}, actor(u))
+    db.audit(actor(u), ip(request), 'repl.source.retrait', nom)
+    return r
+
+
+@app.post('/api/repl/jobs/{job}/lancer')
+def repl_lancer(job: str, request: Request, u: User = Depends(need('operator'))):
+    r = agent.http('repl.lancer', {'job': job}, actor(u))
+    db.audit(actor(u), ip(request), 'repl.lancer', job)
+    return r
+
+
+@app.get('/api/repl/jobs/{job}/versions')
+def repl_versions(job: str, u: User = Depends(need('reader'))):
+    return agent.http('repl.versions', {'job': job}, timeout=60)
+
+
+@app.post('/api/repl/jobs/{job}/restaurer')
+def repl_restaurer(job: str, request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Restauration depuis la cible : dans un nouveau dossier du volume, ou à la place de son contenu (« ecraser » :
+    destructif, saisir le nom du volume)."""
+    mode = str(body.get('mode', 'dossier'))
+    version = str(body.get('version', ''))
+    if mode == 'ecraser':
+        vol = next((r['volume'] for r in DesiredState.model_validate(_current_desired()).model_dump()['replications']
+                    if r['name'] == job), None)
+        if not vol or body.get('confirm') != vol:
+            raise HTTPException(400, 'confirmation : saisir le nom du volume')
+    auth.require_reauth(u, body.get('totp'))
+    r = agent.http('repl.restaurer', {'job': job, 'version': version, 'mode': mode}, actor(u))
+    db.audit(actor(u), ip(request), 'repl.restaurer', job, {'version': version, 'mode': mode})
+    return r
 
 
 @app.post('/api/secrets/chap')
@@ -879,6 +1265,35 @@ def kstore_update_status(u: User = Depends(need('reader'))):
     return agent.http('selfupdate.status')
 
 
+# ============================================================================================== clé USB (images A/B)
+@app.get('/api/usb')
+def usb_status(u: User = Depends(need('reader'))):
+    return agent.http('usb.status')
+
+
+@app.post('/api/usb/save')
+def usb_save(request: Request, u: User = Depends(need('admin'))):
+    r = agent.http('usb.save', actor=actor(u), timeout=120)
+    db.audit(actor(u), ip(request), 'usb.save', '', r)
+    return r
+
+
+@app.post('/api/usb/basculer')
+def usb_basculer(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Retour manuel à l'image de l'autre emplacement : essai au redémarrage (immédiat), retour automatique si elle
+    ne démarre pas. Confirmation par le nom de la machine (+ TOTP pour un compte local), comme un redémarrage."""
+    if body.get('confirm') != socket.gethostname():
+        raise HTTPException(400, 'confirmation : saisir le nom de la machine')
+    auth.require_reauth(u, body.get('totp'))
+    vers = str(body.get('slot', ''))
+    if vers not in ('a', 'b'):
+        raise HTTPException(400, 'emplacement a ou b')
+    r = agent.http('usb.basculer', {'slot': vers}, actor(u), timeout=120)
+    db.audit(actor(u), ip(request), 'usb.basculer', vers, r)
+    agent.http('reboot', actor=actor(u))
+    return r
+
+
 @app.put('/api/updates/source')
 def updates_source(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
     c = updates.cfg()
@@ -912,7 +1327,8 @@ def access_get(request: Request, u: User = Depends(need('admin'))):
     return {'oidc': c, 'secret_set': bool(db.read_secret('oidc-client-secret')),
             'redirect_uri': auth.redirect_uri(c, request),
             'local_admins': db.q('SELECT username, created, last_login FROM local_admin'),
-            'tokens': db.q('SELECT id, name, role, created, expires, last_used, actor FROM api_token ORDER BY created DESC')}
+            'tokens': [dict(r, last_used=auth.derniere_utilisation(r['id'], r['last_used'])) for r in
+                       db.q('SELECT id, name, role, created, expires, last_used, actor FROM api_token ORDER BY created DESC')]}
 
 
 @app.get('/api/access/ssh')
@@ -1010,6 +1426,97 @@ def config_import(request: Request, body: dict = Body(...), u: User = Depends(ne
     db.audit(actor(u), ip(request), 'config.import', '', {'volumes': len(loaded['desired'].volumes)})
     return {'desired': loaded['desired'].model_dump(),
             'plan': agent.http('plan', {'desired': loaded['desired'].model_dump()}, actor(u), timeout=300)}
+
+
+# ============================================================================================== fichier de configuration (1.7.0)
+def _cfg_lire(body: dict):
+    """Texte YAML/JSON + phrase de passe facultative → (config, secrets déchiffrés) ; 400 avec le détail sinon."""
+    from .. import configfile as cf
+    text = body.get('text')
+    if not isinstance(text, str) or not text.strip():
+        raise HTTPException(400, 'fichier de configuration vide')
+    try:
+        cfg = cf.load(text)
+        sec = cf.decrypt_secrets(cfg.secrets, str(body.get('passphrase') or '') or None)
+    except cf.ConfigError as e:
+        raise HTTPException(400, str(e))
+    return cfg, sec
+
+
+def _cfg_call(u: User):
+    a = actor(u)
+    return lambda op, args=None, timeout=120: agent.call(op, args, a, timeout=timeout)
+
+
+@app.get('/api/config/file/schema')
+def config_file_schema(u: User = Depends(need('reader'))):
+    from .. import configfile as cf
+    return cf.json_schema()
+
+
+@app.post('/api/config/file/export')
+def config_file_export(request: Request, body: dict = Body(default={}), u: User = Depends(need('admin'))):
+    """Export de la configuration courante (YAML). Phrase de passe : secrets chiffrés inclus ; sans : secrets exclus."""
+    from .. import configfile as cf
+    from . import cfgfile
+    pp = str(body.get('passphrase') or '')
+    try:
+        text = cfgfile.export(_cfg_call(u), _current_desired(), pp or None)
+    except cf.ConfigError as e:
+        raise HTTPException(400, str(e))
+    db.audit(actor(u), ip(request), 'config.file.export', '', {'secrets': 'chiffrés' if pp else 'exclus'})
+    name = f"kstore-config-{socket.gethostname()}-{time.strftime('%Y%m%d-%H%M%S')}.yaml"
+    return Response(text, media_type='application/yaml; charset=utf-8',
+                    headers={'Content-Disposition': f'attachment; filename="{name}"'})
+
+
+@app.post('/api/config/file/preview')
+def config_file_preview(body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Validation + différences par section avec la machine (rien n'est modifié)."""
+    from . import cfgfile
+    cfg, sec = _cfg_lire(body)
+    r = cfgfile.preview(cfg, sec, _cfg_call(u), _current_desired())
+    if cfg.storage:
+        r['storage_desired'] = cfg.storage.model_dump()
+    return r
+
+
+@app.post('/api/config/file/apply')
+def config_file_apply(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Applique les sections choisies (confirmation : nom de la machine + TOTP). Le stockage n'est pas appliqué ici :
+    l'interface enchaîne sur le plan habituel (POST /api/plan puis /api/apply) avec l'état désiré du fichier."""
+    from . import cfgfile
+    if body.get('confirm') != socket.gethostname():
+        raise HTTPException(400, 'confirmation : saisir le nom de la machine')
+    auth.require_reauth(u, body.get('totp'))
+    cfg, sec = _cfg_lire(body)
+    sections = [s for s in body.get('sections') or [] if s in cfgfile.TITRES and s != 'storage']
+    if not sections:
+        raise HTTPException(400, 'aucune section choisie')
+    a = actor(u)
+    call = _cfg_call(u)
+
+    def fn(log):
+        return {'sections': cfgfile.apply(cfg, sec, sections, call, a, log=log)}
+
+    def done(j):
+        res = (j['result'] or {}).get('sections') or []
+        ok = j['state'] == 'done' and all(x['ok'] for x in res)
+        db.audit(a, ip(request), 'config.file.apply', ', '.join(sections),
+                 {'source': (cfg.meta.source_host if cfg.meta else None), 'resultats': res},
+                 result='ok' if ok else 'partiel')
+    return {'job': agent.job('config.file', a, fn, done)}
+
+
+@app.get('/api/config/firstboot')
+def config_firstboot(u: User = Depends(need('reader'))):
+    """Compte rendu de la lecture du fichier de configuration au premier démarrage (kstore-ctl firstboot)."""
+    from .. import firstconfig
+    try:
+        with open(firstconfig.REPORT, encoding='utf-8') as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {'found': False}
 
 
 # ============================================================================================== journaux

@@ -1,0 +1,119 @@
+# kstore sur clé USB : racine en RAM au-dessus d'une image système en lecture seule.   -*- shell-script -*-
+# shellcheck shell=sh
+#
+# Chargé par l'init d'initramfs-tools quand le noyau reçoit « boot=kstore » (/scripts/${BOOT}, comme boot=nfs ou
+# boot=live). Installé dans l'initramfs de l'image clé USB par « kstore-ctl usb-integrer » (packaging/build-usb.sh).
+#
+# Clé (MBR) : 1 = ESP « KSTORE-ESP » (GRUB, noyaux), 2 = emplacement système A (squashfs brut), 3 = emplacement B,
+# 4 = configuration « kstore-conf » (ext4, lecture seule hors enregistrement).
+# Montages (déplacés dans le système avec /run par l'init) :
+#   /run/kstore-usb/lower   squashfs de l'emplacement démarré (kstore.slot=a|b), lecture seule
+#   /run/kstore-usb/conf    partition de configuration, lecture seule (couche gen/<n> = configuration enregistrée)
+#   /run/kstore-usb/rw      tmpfs : upper/ et work/ de l'overlay (toutes les écritures en fonctionnement)
+# Racine = overlay lowerdir=conf/gen/<n>:lower, upperdir=rw/upper. Aucune écriture sur la clé ici.
+
+KUSB=/run/kstore-usb
+
+kstore_param()
+{
+	# $1 = nom du paramètre noyau (kstore.slot…) ; affiche sa valeur
+	for x in $(cat /proc/cmdline); do
+		case "$x" in
+		"$1="*) echo "${x#*=}"; return 0 ;;
+		esac
+	done
+	return 1
+}
+
+kstore_partition()
+{
+	# $1 = disque (sdb, nvme0n1, mmcblk0) ; $2 = numéro ; affiche /dev/<partition>
+	for p in /sys/class/block/"$1"/*/partition; do
+		[ -r "$p" ] || continue
+		if [ "$(cat "$p")" = "$2" ]; then
+			d="${p%/partition}"
+			echo "/dev/${d##*/}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+mount_top()
+{
+	local_top
+}
+
+mount_premount()
+{
+	local_premount
+}
+
+mount_bottom()
+{
+	local_bottom
+}
+
+mountroot()
+{
+	slot="$(kstore_param kstore.slot)" || slot=""
+	case "$slot" in
+	a) num=2 ;;
+	b) num=3 ;;
+	*) panic "kstore : paramètre kstore.slot=a|b absent ou invalide (« $slot »)" ;;
+	esac
+	ram="$(kstore_param kstore.ram)" || ram="50%"
+	case "$ram" in
+	*[!0-9%kKmMgG]*|"") ram="50%" ;;
+	esac
+
+	for m in squashfs overlay ext4 vfat usb_storage uas sd_mod; do
+		modprobe -q "$m" 2>/dev/null || true
+	done
+
+	# la clé USB peut apparaître tard (énumération USB) : attente de la partition de configuration, 60 s au plus
+	conf=""
+	i=0
+	while [ "$i" -lt 120 ]; do
+		wait_for_udev 1
+		conf="$(blkid -l -t LABEL=kstore-conf -o device 2>/dev/null)" && [ -b "$conf" ] && break
+		conf=""
+		sleep 0.5
+		i=$((i + 1))
+	done
+	[ -n "$conf" ] || panic "kstore : partition de configuration « kstore-conf » introuvable"
+	part="${conf##*/}"
+	disque="$(basename "$(readlink -f "/sys/class/block/$part/..")")"
+	sys="$(kstore_partition "$disque" "$num")" || panic "kstore : partition $num (emplacement $slot) absente de $disque"
+
+	mkdir -p "$KUSB/lower" "$KUSB/conf" "$KUSB/rw"
+	mount -t squashfs -o ro "$sys" "$KUSB/lower" || panic "kstore : image système de l'emplacement $slot illisible ($sys)"
+	[ -x "$KUSB/lower/sbin/init" ] || [ -L "$KUSB/lower/sbin/init" ] || panic "kstore : emplacement $slot sans /sbin/init"
+	# lecture seule : rien n'est écrit sur la clé au démarrage (sauf rejeu du journal après une coupure pendant un enregistrement)
+	mount -t ext4 -o ro,noatime "$conf" "$KUSB/conf" || panic "kstore : partition de configuration illisible ($conf)"
+	mount -t tmpfs -o "size=$ram,mode=0755" tmpfs "$KUSB/rw" || panic "kstore : tmpfs impossible"
+	mkdir -p "$KUSB/rw/upper" "$KUSB/rw/work"
+
+	lower="$KUSB/lower"
+	gen=""
+	[ -r "$KUSB/conf/courant" ] && gen="$(cat "$KUSB/conf/courant")"
+	case "$gen" in
+	*[!0-9]*) gen="" ;;
+	esac
+	if [ -n "$gen" ] && [ -d "$KUSB/conf/gen/$gen" ]; then
+		lower="$KUSB/conf/gen/$gen:$KUSB/lower"
+		echo "$gen" > "$KUSB/rw/gen-demarree"
+	else
+		echo "" > "$KUSB/rw/gen-demarree"
+	fi
+	echo "$slot" > "$KUSB/rw/slot"
+	echo "$disque" > "$KUSB/rw/disque"
+
+	# redirect_dir / metacopy désactivés : la couche haute ne contient que des fichiers, répertoires, liens,
+	# « whiteouts » et l'attribut opaque, recopiables tels quels dans une nouvelle couche gen/<n>.
+	# index=on + nfs_export=on : sans eux, NFS 4 refuse tout export (la pseudo-racine « / » de NFS 4 est sur
+	# l'overlay : « No such file or directory » au montage, constaté le 2026-12-23 ; NFS 3 marchait). L'index vit
+	# dans le répertoire de travail (tmpfs), jamais sur la clé.
+	mount -t overlay -o "noatime,lowerdir=$lower,upperdir=$KUSB/rw/upper,workdir=$KUSB/rw/work,redirect_dir=off,metacopy=off,index=on,nfs_export=on,xino=off" \
+		overlay "${rootmnt?}" || panic "kstore : montage overlay de la racine impossible"
+}

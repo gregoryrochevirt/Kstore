@@ -55,12 +55,22 @@ def _walk(node, fn, depth=0):
 
 
 def _os_disks(tree) -> set[str]:
-    """Disques portant / , /boot, /boot/efi, /boot/firmware (Raspberry Pi) ou le swap (y compris via LVM/RAID)."""
+    """Disques portant / , /boot, /boot/efi, /boot/firmware (Raspberry Pi) ou le swap (y compris via LVM/RAID), et la
+    clé USB kstore (image système montée sous /run/kstore-usb, ESP « KSTORE-ESP », configuration « kstore-conf »)."""
     os_ = set()
+
+    def systeme(n) -> bool:
+        mp = [m for m in (n.get('mountpoints') or []) if m]
+        return bool(set(mp) & {'/', '/boot', '/boot/efi', '/boot/firmware', '[SWAP]'}) or \
+            any(m.startswith('/run/kstore-usb/') for m in mp) or n.get('label') in ('KSTORE-ESP', 'kstore-conf')
     for d in tree:
+        # mémoire flash interne de démarrage des QNAP (« USB DISK MODULE », vue comme une clé USB de 126 / 515 Mo) :
+        # porte le système QTS, jamais proposée comme disque de données (on doit pouvoir revenir à QTS sans la clé)
+        if 'DISK MODULE' in (d.get('model') or '').upper():
+            os_.add(d['path'])
+            continue
         trouve = []
-        _walk(d, lambda n, _: trouve.append(n) if set(n.get('mountpoints') or []) &
-              {'/', '/boot', '/boot/efi', '/boot/firmware', '[SWAP]'} else None)
+        _walk(d, lambda n, _: trouve.append(n) if systeme(n) else None)
         if trouve:
             os_.add(d['path'])
     return os_
@@ -175,23 +185,91 @@ def observe_lvm(byid):
     for r in _lvm('vgs', 'vg_name,vg_size,vg_free,vg_tags'):
         vgs[r['vg_name']] = {'name': r['vg_name'], 'size': _num(r['vg_size']), 'free': _num(r['vg_free']),
                              'tags': _tags(r['vg_tags']), 'pvs': [], 'thin_pool': None}
-    for r in _lvm('pvs', 'pv_name,vg_name,pv_size,dev_size,pv_free'):
+    for r in _lvm('pvs', 'pv_name,vg_name,pv_size,dev_size,pv_free,pv_tags,pe_start'):
         if r['vg_name'] in vgs:
             dev = resolve(r['pv_name'])
             md = next((m for m in glob.glob('/dev/md/*') + glob.glob('/dev/drbd/by-res/*/0') if resolve(m) == dev), None)
+            # disque de cache lvmcache : PV marqué kstore-cache:<volume>, hors de la liste des PV déclarés du groupe
+            cache_for = next((t.split(':', 1)[1] for t in _tags(r.get('pv_tags')) if t.startswith('kstore-cache:')), None)
             vgs[r['vg_name']]['pvs'].append({'dev': dev, 'id': md or byid.get(dev, r['pv_name']),
-                                             'size': _num(r['pv_size']), 'dev_size': _num(r['dev_size'])})
+                                             'size': _num(r['pv_size']), 'dev_size': _num(r['dev_size']),
+                                             'cache_for': cache_for,
+                                             # début des données : 1 Mio d'ordinaire, aligné sur optimal_io_size
+                                             # (32 Mio pour une LUN LIO, agrégation 2026-12-23)
+                                             'pe_start': _num(r.get('pe_start')) or 0})
     lvs = []
+    pools_vdo = {}
     for r in _lvm('lvs', 'lv_name,vg_name,lv_size,lv_attr,pool_lv,origin,lv_tags,data_percent,metadata_percent,'
-                         'lv_path,segtype,lv_time'):
+                         'lv_path,segtype,lv_time,vdo_compression,vdo_deduplication,vdo_saving_percent,vdo_used_size,'
+                         'cache_mode,cache_read_hits,cache_read_misses'):
         r = dict(r, lv_size=_num(r['lv_size']), lv_tags=_tags(r['lv_tags']),
                  data_percent=_num(r.get('data_percent')), metadata_percent=_num(r.get('metadata_percent')))
+        if r['segtype'] == 'vdo-pool':
+            pools_vdo[(r['vg_name'], r['lv_name'])] = r
+            continue
         lvs.append(r)
         vg = vgs.get(r['vg_name'])
         if vg and r['segtype'] == 'thin-pool':
             vg['thin_pool'] = {'name': r['lv_name'], 'size': r['lv_size'], 'data_percent': r['data_percent'],
                                'metadata_percent': r['metadata_percent']}
+    for r in lvs:
+        if r['segtype'] == 'vdo':
+            p = pools_vdo.get((r['vg_name'], r.get('pool_lv')), {})
+            r['vdo'] = {'pool': r.get('pool_lv'), 'pool_size': _num(p.get('lv_size')),
+                        'used': _num(p.get('vdo_used_size')), 'saving_percent': _num(p.get('vdo_saving_percent')),
+                        'compression': str(p.get('vdo_compression', '')) in ('1', 'enabled', 'y'),
+                        'dedup': str(p.get('vdo_deduplication', '')) in ('1', 'enabled', 'y')}
     return vgs, lvs
+
+
+def _md_sysfs(link: str, f: str, default: str = '') -> str:
+    return (read(f'/sys/block/{os.path.basename(resolve(link))}/md/{f}', default) or default).strip()
+
+
+def md_progress(link: str) -> dict:
+    """Reconstruction / vérification en cours : action, avancement (secteurs faits / total), vitesse (Kio/s)."""
+    act = _md_sysfs(link, 'sync_action')
+    done = _md_sysfs(link, 'sync_completed', 'none')
+    out = {'action': act, 'last_action': _md_sysfs(link, 'last_sync_action'),
+           'mismatch_cnt': _num(_md_sysfs(link, 'mismatch_cnt', '0')), 'percent': None, 'speed_kib': None}
+    m = re.match(r'^(\d+)\s*/\s*(\d+)$', done)
+    if m and int(m.group(2)):
+        out['percent'] = round(100 * int(m.group(1)) / int(m.group(2)), 1)
+        out['speed_kib'] = _num(_md_sysfs(link, 'sync_speed', '0') if _md_sysfs(link, 'sync_speed') != 'none' else '0')
+    return out
+
+
+def parse_md_export(text: str, byid: dict) -> dict:
+    """mdadm --detail --export : membres actifs (rôle numérique), secours (spare), en panne (faulty)."""
+    kv = dict(l.split('=', 1) for l in text.splitlines() if '=' in l)
+    membres, secours, panne = [], [], []
+    for k, v in kv.items():
+        if k.startswith('MD_DEVICE_') and k.endswith('_DEV'):
+            role = kv.get(k[:-4] + '_ROLE', '')
+            ident = byid.get(v, v)
+            (secours if role == 'spare' else panne if role == 'faulty' else membres).append(ident)
+    return {'level': kv.get('MD_LEVEL', '').replace('raid', ''), 'disks': sorted(membres), 'spares': sorted(secours),
+            'faulty': sorted(panne), 'devices_count': _num(kv.get('MD_DEVICES'))}
+
+
+def md_roles_sysfs(link: str, byid: dict) -> dict | None:
+    """Rôles des membres lus dans /sys/block/mdX/md/dev-*/{state,slot} : un disque en panne apparaît « spare » dans
+    mdadm --detail --export (vu le 2026-12-23 après un --replace), sysfs dit « faulty »."""
+    base = f'/sys/block/{os.path.basename(resolve(link))}/md'
+    membres, secours, panne = [], [], []
+    for d in glob.glob(f'{base}/dev-*'):
+        state = (read(f'{d}/state', '') or '').strip().split(',')
+        slot = (read(f'{d}/slot', 'none') or 'none').strip()
+        ident = byid.get('/dev/' + os.path.basename(d)[4:], '/dev/' + os.path.basename(d)[4:])
+        if 'faulty' in state:
+            panne.append(ident)
+        elif slot == 'none':
+            secours.append(ident)
+        else:
+            membres.append(ident)
+    if not (membres or secours or panne):
+        return None
+    return {'disks': sorted(membres), 'spares': sorted(secours), 'faulty': sorted(panne)}
 
 
 def observe_md(byid):
@@ -201,15 +279,17 @@ def observe_md(byid):
         p = run(['mdadm', '--detail', '--export', link], check=False, quiet=True)
         if p.returncode != 0:
             continue
-        kv = dict(l.split('=', 1) for l in p.stdout.splitlines() if '=' in l)
-        devs = [byid.get(v, v) for k, v in kv.items() if k.startswith('MD_DEVICE_') and k.endswith('_DEV')]
-        lvl = kv.get('MD_LEVEL', '').replace('raid', '')
+        info = parse_md_export(p.stdout, byid)
+        roles = md_roles_sysfs(link, byid)
+        if roles:
+            info.update(roles)
         size = run(['blockdev', '--getsize64', link], check=False, quiet=True).stdout.strip()
-        out[name] = {'name': name, 'level': lvl, 'disks': sorted(devs), 'dev': resolve(link),
-                     'devices_count': _num(kv.get('MD_DEVICES')), 'size': _num(size)}
-        stat = read(f'/sys/block/{os.path.basename(resolve(link))}/md/sync_action', '')
-        out[name]['sync_action'] = (stat or '').strip()
-        out[name]['degraded'] = (read(f'/sys/block/{os.path.basename(resolve(link))}/md/degraded', '0') or '0').strip()
+        comp = _md_sysfs(link, 'component_size', '')
+        out[name] = dict(info, name=name, dev=resolve(link), size=_num(size),
+                         component_size=int(comp) * 1024 if comp.isdigit() else None)   # sysfs : en Kio
+        out[name]['sync_action'] = _md_sysfs(link, 'sync_action')
+        out[name]['degraded'] = _md_sysfs(link, 'degraded', '0') or '0'
+        out[name]['progress'] = md_progress(link)
     return out
 
 
@@ -217,25 +297,82 @@ def _zfs_ok():
     return os.path.exists('/sbin/zpool') or os.path.exists('/usr/sbin/zpool')
 
 
+def _zdev(path: str, byid: dict) -> str:
+    """Chemin d'un disque de pool → identifiant by-id du disque entier (partition 1 créée par ZFS retirée)."""
+    if '/by-id/' in path:
+        return re.sub(r'-part\d+$', '', path)
+    base = re.sub(r'^(/dev/(?:sd[a-z]+|vd[a-z]+))\d+$', r'\1', resolve(path))
+    base = re.sub(r'^(/dev/nvme\d+n\d+)p\d+$', r'\1', base)
+    return byid.get(base, base)
+
+
+def parse_zpool_status(pool: dict, byid: dict) -> dict:
+    """Une entrée de zpool status -j --json-int : disques de données, secours, cache, journal, feuilles (état et
+    erreurs), remplacements en cours, dernier scrub / resilver."""
+    feuilles, remplacement = [], False
+
+    def walk(v, classe, parent_type=None):
+        nonlocal remplacement
+        if v.get('vdev_type') in ('replacing', 'spare') and classe == 'normal':
+            remplacement = remplacement or v.get('vdev_type') == 'replacing'
+        enfants = v.get('vdevs') or {}
+        if not enfants and v.get('vdev_type') in ('disk', 'file'):
+            feuilles.append({'id': _zdev(v.get('path') or v.get('name', ''), byid), 'guid': str(v.get('guid', '')),
+                             'state': v.get('state'), 'class': classe, 'parent': parent_type,
+                             'read': v.get('read_errors', 0), 'write': v.get('write_errors', 0),
+                             'cksum': v.get('checksum_errors', 0), 'size': v.get('phys_space')})
+        for c in enfants.values():
+            walk(c, classe if classe != 'normal' else ('log' if c.get('class') == 'log' else 'normal'),
+                 v.get('vdev_type'))
+
+    for v in (pool.get('vdevs') or {}).values():
+        walk(v, 'normal')
+    for cle, classe in (('spares', 'spare'), ('l2cache', 'cache'), ('logs', 'log')):
+        for v in (pool.get(cle) or {}).values():
+            walk(v, classe)
+    scan = pool.get('scan_stats') or {}
+    pct = None
+    if scan.get('to_examine'):
+        pct = round(100 * min(scan.get('examined', 0), scan['to_examine']) / scan['to_examine'], 1)
+    norm = [f for f in feuilles if f['class'] == 'normal']
+    return {'disks': sorted({f['id'] for f in norm}),
+            'spares': sorted({f['id'] for f in feuilles if f['class'] == 'spare'}),
+            'cache': sorted({f['id'] for f in feuilles if f['class'] == 'cache'}),
+            'log': sorted({f['id'] for f in feuilles if f['class'] == 'log'}),
+            'leaves': feuilles, 'replacing': remplacement, 'state': pool.get('state'),
+            'errors': sum((f['read'] or 0) + (f['write'] or 0) + (f['cksum'] or 0) for f in feuilles),
+            'error_count': _num(pool.get('error_count')) or 0,
+            'scan': {'function': scan.get('function'), 'state': scan.get('state'), 'start': scan.get('start_time'),
+                     'end': scan.get('end_time'), 'errors': scan.get('errors'), 'percent': pct} if scan else None}
+
+
+def zpool_status(name: str, byid: dict | None = None) -> dict | None:
+    p = run(['zpool', 'status', '-j', '--json-int', '-P', name], check=False, quiet=True)
+    try:
+        pool = json.loads(p.stdout)['pools'][name]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+    return parse_zpool_status(pool, byid if byid is not None else _byid_map())
+
+
+ZFS_PROPS = ('compression', 'dedup', 'compressratio', 'refquota', 'quota', 'refreservation')
+
+
 def observe_zfs(byid):
     pools, datasets, snaps = {}, {}, []
     if not _zfs_ok():
         return pools, datasets, snaps
-    p = run(['zpool', 'list', '-H', '-p', '-o', 'name,size,alloc,free,health'], check=False, quiet=True)
+    p = run(['zpool', 'list', '-H', '-p', '-o', 'name,size,alloc,free,health,dedupratio,autoexpand,expandsize'],
+            check=False, quiet=True)
     for line in p.stdout.splitlines():
-        n, size, alloc, free, health = line.split('\t')
+        n, size, alloc, free, health, dedupratio, autoexpand, expandsize = line.split('\t')
         pools[n] = {'name': n, 'size': _num(size), 'alloc': _num(alloc), 'free': _num(free), 'health': health,
-                    'disks': []}
-        st = run(['zpool', 'list', '-v', '-H', '-P', n], check=False, quiet=True).stdout
-        for l in st.splitlines():
-            f = l.strip().split('\t')[0]
-            if f.startswith('/dev/'):
-                if '/by-id/' in f:
-                    pools[n]['disks'].append(re.sub(r'-part\d+$', '', f))
-                else:
-                    base = re.sub(r'^(/dev/(?:sd[a-z]+|vd[a-z]+))\d+$', r'\1', resolve(f))
-                    base = re.sub(r'^(/dev/nvme\d+n\d+)p\d+$', r'\1', base)
-                    pools[n]['disks'].append(byid.get(base, base))
+                    'dedupratio': _num(dedupratio.rstrip('x')), 'autoexpand': autoexpand == 'on',
+                    'expandsize': _num(expandsize) if expandsize not in ('-', '') else None,
+                    'disks': [], 'spares': [], 'cache': [], 'log': []}
+        st = zpool_status(n, byid)
+        if st:
+            pools[n].update(st)
     p = run(['zfs', 'list', '-H', '-p', '-t', 'filesystem,volume', '-o',
              'name,type,used,avail,refquota,volsize,mountpoint,kstore:volume'], check=False, quiet=True)
     for line in p.stdout.splitlines():
@@ -244,7 +381,15 @@ def observe_zfs(byid):
             continue
         datasets[kv] = {'dataset': name, 'pool': name.split('/')[0], 'type': typ, 'used': _num(used),
                         'avail': _num(avail), 'refquota': _num(refq) if refq not in ('-', '0') else None,
-                        'volsize': _num(volsize) if volsize != '-' else None, 'mountpoint': mp}
+                        'volsize': _num(volsize) if volsize != '-' else None, 'mountpoint': mp, 'props': {}}
+    if datasets:
+        par_ds = {d['dataset']: d for d in datasets.values()}
+        p = run(['zfs', 'get', '-H', '-p', '-o', 'name,property,value,source', ','.join(ZFS_PROPS),
+                 *sorted(par_ds)], check=False, quiet=True)
+        for line in p.stdout.splitlines():
+            f = line.split('\t')
+            if len(f) == 4 and f[0] in par_ds:
+                par_ds[f[0]]['props'][f[1]] = {'value': f[2], 'local': f[3] == 'local'}
     p = run(['zfs', 'list', '-H', '-p', '-t', 'snapshot', '-o', 'name,used,creation,kstore:policy'],
             check=False, quiet=True)
     for line in p.stdout.splitlines():
@@ -291,7 +436,13 @@ def observe() -> dict:
             continue
         vols[lv['lv_name']] = {'name': lv['lv_name'], 'backing': {'vg': lv['vg_name']}, 'size': lv['lv_size'],
                                'thin': lv['segtype'] == 'thin', 'dev': lv['lv_path'], 'fs': 'none',
-                               'data_percent': lv['data_percent']}
+                               'data_percent': lv['data_percent'], 'vdo': lv.get('vdo')}
+        if lv['segtype'] == 'cache':
+            disque = next((p['id'] for p in vgs.get(lv['vg_name'], {}).get('pvs', []) if p['cache_for'] == lv['lv_name']),
+                          None)
+            hits, miss = _num(lv.get('cache_read_hits')) or 0, _num(lv.get('cache_read_misses')) or 0
+            vols[lv['lv_name']]['cache'] = {'disk': disque, 'mode': lv.get('cache_mode') or None,
+                                            'read_hit_percent': round(100 * hits / (hits + miss), 1) if hits + miss else None}
     for name, v in vols.items():
         # volume LVM sans unité de montage (nœud passif devenu actif en haute disponibilité : les unités ne sont créées
         # qu'au montage) : système de fichiers lu sur le volume lui-même
@@ -305,7 +456,13 @@ def observe() -> dict:
                       'fs': 'zfs' if ds['type'] == 'filesystem' else 'none',
                       'dev': f"/dev/zvol/{ds['dataset']}" if ds['type'] == 'volume' else None,
                       'used': ds['used'], 'avail': ds['avail'], 'mountpoint': ds['mountpoint'] if ds['type'] ==
-                      'filesystem' else None, 'mounted': ds['type'] == 'filesystem' and bool(findmnt(ds['mountpoint']))}
+                      'filesystem' else None, 'mounted': ds['type'] == 'filesystem' and bool(findmnt(ds['mountpoint'])),
+                      'zfs': ds['props'], 'compressratio': _num((ds['props'].get('compressratio') or {}).get('value',
+                                                                                                          '').rstrip('x') or None),
+                      'dedupratio': pools.get(ds['pool'], {}).get('dedupratio')}
+        q = ds['props'].get('quota') or {}
+        if not vols[name]['size'] and q.get('value') not in (None, '0', '-', 'none'):
+            vols[name]['size'] = _num(q['value'])
     for name, u in units.items():
         v = vols.setdefault(name, {'name': name, 'backing': u['backing'], 'thin': False})
         v['backing'] = u['backing']
@@ -321,6 +478,9 @@ def observe() -> dict:
         if 'disk' in u['backing'] or 'md' in u['backing']:
             sz = run(['blockdev', '--getsize64', v['dev']], check=False, quiet=True).stdout.strip()
             v['size'] = _num(sz)
+        if 'jbod' in u['backing']:
+            v['branches'] = [{'disk': d, 'mountpoint': jbod_branch(name, d), 'mounted': os.path.ismount(jbod_branch(name, d))}
+                             for d in u['backing']['jbod']]
         m = findmnt(u['mountpoint'])
         v['mounted'] = bool(m)
         if m:
@@ -353,12 +513,13 @@ def _disks_in_use(st) -> set[str]:
     for vg in st['vgs'].values():
         used |= {p['id'] for p in vg['pvs']}
     for r in st['raids'].values():
-        used |= set(r['disks'])
+        used |= set(r['disks']) | set(r.get('spares') or []) | set(r.get('faulty') or [])
     for z in st['zpools'].values():
-        used |= set(z['disks'])
+        used |= set(z['disks']) | set(z.get('spares') or []) | set(z.get('cache') or []) | set(z.get('log') or [])
     for v in st['volumes'].values():
         if 'disk' in v.get('backing', {}):
             used.add(v['backing']['disk'])
+        used |= set(v.get('backing', {}).get('jbod') or [])
     return used
 
 
@@ -369,7 +530,18 @@ def volume_device(v: Volume) -> str:
         return f'/dev/zvol/{v.zpool}/{v.name}'
     if v.md:
         return f'/dev/md/{v.md}'
+    if v.jbod:
+        return None
     return v.disk
+
+
+JBOD_ROOT = f'{SRV}/.jbod'
+MARQUE_BRANCHE = '# kstore-jbod-branch: '
+
+
+def jbod_branch(vol: str, disk: str) -> str:
+    """Point de montage d'un disque d'un volume JBOD mergerfs : /srv/kstore/.jbod/<volume>/<by-id>."""
+    return f'{JBOD_ROOT}/{vol}/{os.path.basename(disk)}'
 
 
 # --------------------------------------------------------------------------------------------- snapshots
@@ -509,21 +681,39 @@ def _ha():
     return ha
 
 
+def _agregat():
+    from . import agregat
+    return agregat
+
+
 def _mount_unit_text(v: Volume, dev_uuid: str, backing: dict) -> str:
     meta = {'name': v.name, 'fs': v.fs, 'backing': backing, 'mountpoint': v.mountpoint,
             'acl_master': v.acl_master, 'quota': v.quota}
     opts = ['defaults']
     if v.quota:
-        opts.append('prjquota')
+        # quotas projet (dossiers) + quotas utilisateur (2026-12-23)
+        opts += ['prjquota', 'usrquota'] if v.fs == 'ext4' else ['prjquota', 'uquota']
     if v.fs == 'ext4':
         opts.append('acl')
+    if v.vdo:
+        # discard : les blocs des fichiers effacés sont rendus au pool VDO tout de suite ; sans lui, le pool se remplit
+        # jusqu'au prochain fstrim (hebdomadaire) et un pool plein casse le système de fichiers (vérifié 2026-12-23)
+        opts.append('discard')
     after = 'mdmonitor.service' if 'md' in backing else 'lvm2-monitor.service' if 'vg' in backing else ''
+    if v.vdo:
+        after += ' kstore-vdo.service'       # le volume VDO n'est pas activé par le démarrage LVM (kstore-vdo.service)
+    # agrégation : groupe dont un PV est une LUN iSCSI d'un membre → montage réseau (après la session iSCSI) et
+    # nofail (un membre injoignable ne bloque pas le démarrage ; kstore-agent remonte le volume à son retour)
+    distant = bool(v.vg) and not _ha().is_ha_vg(v.vg) and _agregat().vg_distante(v.vg)
+    if distant:
+        opts += ['_netdev', 'nofail']
+        after = (after + ' ' if after else '') + 'iscsid.service open-iscsi.service'
     return (f'{MARQUE}{json.dumps(meta, sort_keys=True)}\n'
             '# Généré par kstore — ne pas modifier à la main (l\'écart serait signalé).\n'
             '[Unit]\n'
             f'Description=kstore volume {v.name}\n'
             f'Before=nfs-server.service smbd.service rtslib-fb-targetctl.service\n'
-            + (f'After={after}\n' if after else '') +
+            + (f'After={after}\n' if after else '') + ('Requires=kstore-vdo.service\n' if v.vdo else '') +
             '[Mount]\n'
             f'What=/dev/disk/by-uuid/{dev_uuid}\n'
             f'Where={v.mountpoint}\n'
@@ -531,22 +721,102 @@ def _mount_unit_text(v: Volume, dev_uuid: str, backing: dict) -> str:
             f'Options={",".join(opts)}\n'
             '[Install]\n'
             # haute disponibilité : jamais monté au démarrage (seul le nœud actif monte, sur ordre de kstore-ha)
-            f'WantedBy={"kstore-ha-actif.target" if v.vg and _ha().is_ha_vg(v.vg) else "local-fs.target"}\n')
+            f'WantedBy={"kstore-ha-actif.target" if v.vg and _ha().is_ha_vg(v.vg) else "remote-fs.target" if distant else "local-fs.target"}\n')
 
 
 def _backing(v: Volume) -> dict:
-    return ({'vg': v.vg} if v.vg else {'disk': v.disk} if v.disk else {'md': v.md} if v.md else {'zpool': v.zpool})
+    return ({'vg': v.vg} if v.vg else {'disk': v.disk} if v.disk else {'md': v.md} if v.md else
+            {'jbod': list(v.jbod)} if v.jbod else {'zpool': v.zpool})
+
+
+# options mergerfs (doc officielle, « quickstart » et « export-support ») : noyau ≥ 6.6 → cache.files=off,
+# category.create=pfrd, func.getattr=newest, dropcacheonclose=false ; NFS → inodecalc=path-hash et noforget ;
+# posix_acl pour les ACL des partages (setfacl)
+# minfreespace : place libre sous laquelle une branche ne reçoit plus de nouveaux fichiers ; le défaut de mergerfs (4G)
+# écarte toute branche de moins de 4 Gio libres et renvoie ENOSPC sur un JBOD de petits disques (vérifié 2026-12-23)
+MERGERFS_OPTS = ('allow_other', 'cache.files=off', 'category.create=pfrd', 'func.getattr=newest',
+                 'dropcacheonclose=false', 'inodecalc=path-hash', 'noforget', 'posix_acl=true', 'minfreespace=1G')
+
+
+def _branch_unit_text(vol: str, disk: str, fs: str, dev_uuid: str) -> str:
+    mp = jbod_branch(vol, disk)
+    return (f'{MARQUE_BRANCHE}{json.dumps({"volume": vol, "disk": disk}, sort_keys=True)}\n'
+            '# Généré par kstore — ne pas modifier à la main.\n'
+            f'[Unit]\nDescription=kstore JBOD {vol} : disque {os.path.basename(disk)}\n'
+            f'[Mount]\nWhat=/dev/disk/by-uuid/{dev_uuid}\nWhere={mp}\nType={fs}\n'
+            f'Options=defaults{",acl" if fs == "ext4" else ""}\n'
+            '[Install]\nWantedBy=local-fs.target\n')
+
+
+def _mergerfs_unit_text(v: Volume, disks: list[str]) -> str:
+    meta = {'name': v.name, 'fs': v.fs, 'backing': {'jbod': list(disks)}, 'mountpoint': v.mountpoint,
+            'acl_master': v.acl_master, 'quota': False}
+    branches = [jbod_branch(v.name, d) for d in disks]
+    return (f'{MARQUE}{json.dumps(meta, sort_keys=True)}\n'
+            '# Généré par kstore — ne pas modifier à la main (l\'écart serait signalé).\n'
+            '[Unit]\n'
+            f'Description=kstore volume {v.name} (JBOD mergerfs)\n'
+            'Before=nfs-server.service smbd.service\n'
+            f'RequiresMountsFor={" ".join(branches)}\n'
+            '[Mount]\n'
+            f'What={":".join(branches)}\n'
+            f'Where={v.mountpoint}\n'
+            'Type=fuse.mergerfs\n'
+            f'Options={",".join(MERGERFS_OPTS + (f"fsname=kstore-{v.name}",))}\n'
+            '[Install]\nWantedBy=local-fs.target\n')
+
+
+def _jbod_add_branch(v: Volume, disk: str):
+    """Formate un disque du JBOD et monte sa branche (unité .mount dédiée)."""
+    mp = jbod_branch(v.name, disk)
+    if v.fs == 'ext4':
+        run(['mkfs.ext4', '-q', '-F', '-L', f'jb-{v.name}'[:16], disk], timeout=3600)
+    else:
+        run(['mkfs.xfs', '-q', '-f', '-L', f'jb-{v.name}'[:12], '-m', 'reflink=1', disk], timeout=3600)
+    os.makedirs(mp, exist_ok=True)
+    unit = _unit_name(mp)
+    write_atomic(f'{UNIT_DIR}/{unit}', _branch_unit_text(v.name, disk, v.fs, _uuid_of(disk)))
+    systemctl('daemon-reload')
+    systemctl('enable', '--now', unit)
+
+
+def _jbod_remove_branch(vol: str, disk: str, effacer: bool = True):
+    mp = jbod_branch(vol, disk)
+    unit = _unit_name(mp)
+    if os.path.exists(f'{UNIT_DIR}/{unit}'):
+        systemctl('disable', '--now', unit, check=False)
+        os.unlink(f'{UNIT_DIR}/{unit}')
+        systemctl('daemon-reload')
+    if os.path.isdir(mp) and not os.path.ismount(mp):
+        try:
+            os.rmdir(mp)
+        except OSError:
+            pass
+    if effacer:
+        run(['wipefs', '-a', disk], check=False)
+
+
+def _jbod_enable(v: Volume, disks: list[str]):
+    unit = _unit_name(v.mountpoint)
+    os.makedirs(v.mountpoint, exist_ok=True)
+    write_atomic(f'{UNIT_DIR}/{unit}', _mergerfs_unit_text(v, disks))
+    systemctl('daemon-reload')
+    systemctl('enable', '--now', unit)
+    os.chmod(v.mountpoint, 0o755)
 
 
 def _mkfs(v: Volume, dev: str):
     if v.fs == 'ext4':
         feats = 'quota,project' + (',ea_inode' if v.acl_master == 'smb' else '')
         argv = ['mkfs.ext4', '-q', '-F', '-L', v.name[:16], '-O', feats]
-        if v.quota:
-            argv += ['-E', 'quotatype=usrquota:grpquota:prjquota']
+        ext = (['quotatype=usrquota:grpquota:prjquota'] if v.quota else []) + (['nodiscard'] if v.vdo else [])
+        if ext:
+            argv += ['-E', ','.join(ext)]
         run(argv + [dev], timeout=3600)
     elif v.fs == 'xfs':
-        run(['mkfs.xfs', '-q', '-f', '-L', v.name[:12], '-m', 'reflink=1', dev], timeout=3600)
+        # VDO (lvmvdo(7)) : pas de discard au formatage, le volume neuf est déjà vide
+        run(['mkfs.xfs', '-q', '-f', '-L', v.name[:12], '-m', 'reflink=1', *(['-K'] if v.vdo else []), dev],
+            timeout=3600)
 
 
 def _uuid_of(dev: str) -> str:
@@ -593,6 +863,13 @@ def _signature_free(byid: str, dks: list[dict]) -> bool:
     return d['empty']
 
 
+def pv_libre(p: dict) -> int:
+    """Place d'un PV gagnable par pvresize (disque agrandi) : taille du disque moins l'en-tête LVM et la taille
+    utile. L'en-tête (pe_start) vaut 32 Mio sur une LUN iSCSI LIO : sans lui, une LUN neuve semblait « agrandie »
+    et le plan ne se vidait jamais."""
+    return (p.get('dev_size') or 0) - (p.get('pe_start') or 0) - (p.get('size') or 0)
+
+
 def plan(desired: DesiredState, obs: dict, dks: list[dict]) -> list[Unit]:
     units: list[Unit] = []
     st = obs
@@ -604,34 +881,40 @@ def plan(desired: DesiredState, obs: dict, dks: list[dict]) -> list[Unit]:
         if not _signature_free(byid, dks):
             raise PlanError(f'{byid} n\'est pas vide (signature présente) : l\'effacer d\'abord dans « Disques »')
 
+    occupes = _maint().busy_devices()     # disques engagés dans un assistant en cours (remplacement, agrandissement)
     # ---- RAID
     for r in desired.raids:
         o = st['raids'].get(r.name)
         if o:
             if o['level'] != r.level:
                 raise PlanError(f'RAID {r.name} : niveau {o["level"]} existant, changement non pris en charge')
+            units += _plan_raid_existant(r, o, libre, occupes, desired)
             continue
-        for d in r.disks:
+        for d in r.disks + r.spares:
             libre(d)
 
         def do(r=r):
             fault('raid')
+            sec = [f'--spare-devices={len(r.spares)}', *r.spares] if r.spares else []
             run(['mdadm', '--create', f'/dev/md/{r.name}', '--run', '--metadata=1.2', f'--level={r.level}',
-                 f'--raid-devices={len(r.disks)}', f'--name={r.name}', *r.disks], timeout=600)
+                 f'--raid-devices={len(r.disks)}', f'--name={r.name}', *r.disks, *sec], timeout=600)
             _mdadm_conf()
 
         def undo(r=r):
             run(['mdadm', '--stop', f'/dev/md/{r.name}'], check=False)
-            for d in r.disks:
+            for d in r.disks + r.spares:
                 run(['mdadm', '--zero-superblock', d], check=False)
             _mdadm_conf()
-        units.append(Unit('raid', f'RAID {r.name}', [Step('md.create', f'/dev/md/{r.name}', '—',
-                                                          f'RAID {r.level} sur {len(r.disks)} disques')], do, undo))
+        apres = f'RAID {r.level} sur {len(r.disks)} disques' + (f' + {len(r.spares)} de secours' if r.spares else '')
+        units.append(Unit('raid', f'RAID {r.name}', [Step('md.create', f'/dev/md/{r.name}', '—', apres)], do, undo,
+                          impact='aucune redondance : la perte d\'un disque perd tout le volume'
+                          if r.level == '0' else ''))
     # ---- ZFS
     for z in desired.zpools:
         if z.name in st['zpools']:
+            units += _plan_zpool_aux(z, st['zpools'][z.name], libre, occupes)
             continue
-        for d in z.disks:
+        for d in z.disks + z.spares + z.cache + z.log:
             if d.startswith('/dev/disk/'):
                 libre(d)
         # pool sur disque répliqué (haute disponibilité) : hors du cache d'import (jamais importé au démarrage ; le
@@ -642,12 +925,16 @@ def plan(desired: DesiredState, obs: dict, dks: list[dict]) -> list[Unit]:
             fault('zpool')
             lay = [] if z.layout == 'stripe' else [z.layout]
             run(['zpool', 'create', '-f', '-o', 'ashift=12', *cache, '-O', 'acltype=posixacl', '-O', 'xattr=sa',
-                 '-O', 'compression=lz4', '-O', 'atime=off', '-m', 'none', z.name, *lay, *z.disks])
+                 '-O', 'compression=lz4', '-O', 'atime=off', '-m', 'none', z.name, *lay, *z.disks, *_zaux_args(z)])
 
         def undo(z=z):
             run(['zpool', 'destroy', '-f', z.name], check=False)
-        units.append(Unit('zpool', f'Pool ZFS {z.name}', [Step('zpool.create', z.name, '—',
-                                                                 f'{z.layout} sur {len(z.disks)} disques')], do, undo))
+        apres = f'{z.layout} sur {len(z.disks)} disques' + ''.join(
+            f' + {len(x)} {n}' for x, n in ((z.spares, 'de secours'), (z.cache, 'cache SSD'), (z.log, 'journal SSD')) if x)
+        units.append(Unit('zpool', f'Pool ZFS {z.name}', [Step('zpool.create', z.name, '—', apres)], do, undo,
+                          impact='aucune redondance : la perte d\'un disque perd tout le pool'
+                          if z.layout == 'stripe' and len(z.disks) > 1 and not z.disks[0].startswith('/dev/drbd/')
+                          else ''))
     # ---- VG
     for vg in desired.volume_groups:
         o = st['vgs'].get(vg.name)
@@ -691,9 +978,11 @@ def plan(desired: DesiredState, obs: dict, dks: list[dict]) -> list[Unit]:
                 units.append(Unit('vg', f'Groupe {vg.name} : ajout de PV', [Step('vg.extend', vg.name, '—', p)],
                                   do, undo))
         for p in o['pvs']:
+            if p.get('cache_for'):
+                continue        # disque de cache lvmcache d'un volume (géré avec le volume)
             if p['id'] not in vg.pvs:
                 raise PlanError(f'retrait du PV {p["id"]} de {vg.name} non pris en charge (pvmove manuel)')
-            if p['dev_size'] and p['size'] and p['dev_size'] - p['size'] > 8 * (1 << 20):
+            if p['dev_size'] and p['size'] and pv_libre(p) > 8 * (1 << 20):
                 units.append(Unit('grow', f'PV {p["id"]} agrandi', [Step('pv.resize', p['id'], _gib(p['size']),
                                                                          _gib(p['dev_size']))],
                                   lambda p=p: run(['pvresize', p['dev']])))
@@ -717,26 +1006,43 @@ def plan(desired: DesiredState, obs: dict, dks: list[dict]) -> list[Unit]:
         o = st['volumes'].get(v.name)
         if o is None:
             units.append(_unit_volume_create(v, libre))
+            if v.cache:
+                units.append(_unit_cache_attach(v, libre))
             continue
-        if o['backing'] != _backing(v):
+        if v.jbod and 'jbod' in o['backing']:
+            units += _plan_jbod_existant(v, o, libre)
+        elif o['backing'] != _backing(v):
             raise PlanError(f'volume {v.name} : changement de support non pris en charge')
         if o.get('fs') and o['fs'] != v.fs and not (v.fs == 'none' and o['fs'] == 'none'):
             raise PlanError(f'volume {v.name} : changement de système de fichiers ({o["fs"]} → {v.fs}) impossible')
-        if v.vg or (v.zpool and v.size_gib):
+        if v.vg and bool(v.vdo) != bool(o.get('vdo')):
+            raise PlanError(f'volume {v.name} : conversion {"vers" if v.vdo else "depuis"} VDO impossible '
+                            '(créer un nouveau volume et copier les données)')
+        if v.zpool:
+            u = _unit_zfs_props(v, o)
+            if u:
+                units.append(u)
+        if v.vdo and o.get('vdo'):
+            units += _plan_vdo_existant(v, o)
+            u = _unit_vdo_montage(v)
+            if u:
+                units.append(u)
+        if v.vg and not v.thin:
+            units += _plan_cache_existant(v, o, libre)
+        if v.vg or (v.zpool and v.fs == 'none'):
             cible = v.size_gib * GIB
             actuel = o.get('size') or 0
             if cible > actuel + (16 << 20):
                 units.append(_unit_volume_grow(v, actuel))
-            elif cible < actuel - (16 << 20) and not (v.zpool and v.fs == 'zfs'):
+            elif cible < actuel - (16 << 20):
                 raise PlanError(f'volume {v.name} : réduction non prise en charge ({_gib(actuel)} → {v.size_gib} Gio)')
-            elif v.zpool and v.fs == 'zfs' and cible != actuel:
-                units.append(_unit_volume_grow(v, actuel))
         elif (v.disk or v.md) and o.get('fs_total') and o.get('size'):
             if o['size'] - o['fs_total'] > max(64 << 20, o['size'] // 100):
                 units.append(_unit_volume_grow(v, o['fs_total']))
         if v.fs in ('ext4', 'xfs') and not o.get('mounted'):
             units.append(Unit('volume', f'Montage {v.name}', [Step('mount.enable', v.mountpoint, 'démonté', 'monté')],
-                              lambda v=v: _enable_mount(v), lambda v=v: _disable_mount(v)))
+                              (lambda v=v: _jbod_enable(v, v.jbod)) if v.jbod else (lambda v=v: _enable_mount(v)),
+                              lambda v=v: _disable_mount(v)))
     # ---- suppressions (volumes gérés absents de l'état désiré)
     voulus = {v.name for v in desired.volumes}
     for name, o in st['volumes'].items():
@@ -777,6 +1083,330 @@ def plan(desired: DesiredState, obs: dict, dks: list[dict]) -> list[Unit]:
     return units
 
 
+
+def _maint():
+    from . import maintenance
+    return maintenance
+
+
+def _md_consumer_grow(name: str):
+    """Après agrandissement d'un RAID : PV agrandi (groupe LVM) ou système de fichiers étendu (volume sur le RAID)."""
+    dev = f'/dev/md/{name}'
+    for r in _lvm('pvs', 'pv_name,vg_name'):
+        if resolve(r['pv_name']) == resolve(dev):
+            run(['pvresize', dev])
+            return 'pv'
+    for meta in observe_mount_units().values():
+        if meta.get('backing', {}).get('md') == name:
+            if meta['fs'] == 'ext4':
+                run(['resize2fs', dev], timeout=3600)
+            elif meta['fs'] == 'xfs':
+                run(['xfs_growfs', meta['mountpoint']], timeout=3600)
+            return 'fs'
+    return None
+
+
+def _plan_raid_existant(r, o: dict, libre, occupes: set, desired: DesiredState) -> list[Unit]:
+    units = []
+    md = f'/dev/md/{r.name}'
+    nouveaux = [d for d in r.disks if d not in o['disks'] and d not in occupes]
+    if nouveaux:
+        manquants = [d for d in o['disks'] if d not in r.disks and d not in occupes]
+        if manquants:
+            raise PlanError(f'RAID {r.name} : changer un disque passe par l\'assistant « Remplacer un disque »')
+        raise PlanError(f'RAID {r.name} : ajout de disque de données non pris en charge (RAID {r.level})')
+    # disques de secours
+    for d in r.spares:
+        if d in o.get('spares', []) or d in occupes:
+            continue
+        if d in o['disks']:
+            continue        # secours déjà entré en service (reconstruction après une panne) : voir l'état de santé
+        libre(d)
+
+        def do(d=d):
+            fault('raid')
+            run(['mdadm', md, '--add-spare', d])
+            _mdadm_conf()
+
+        def undo(d=d):
+            run(['mdadm', md, '--remove', d], check=False)
+            run(['mdadm', '--zero-superblock', d], check=False)
+        units.append(Unit('raid', f'RAID {r.name} : disque de secours', [Step('md.spare.add', md, '—', d)], do, undo))
+    for d in o.get('spares', []):
+        if d in r.spares or d in r.disks or d in occupes:
+            continue
+
+        def do(d=d):
+            run(['mdadm', md, '--remove', d])
+            run(['mdadm', '--zero-superblock', d], check=False)
+            _mdadm_conf()
+
+        def undo(d=d):
+            run(['mdadm', md, '--add-spare', d], check=False)
+        units.append(Unit('raid', f'RAID {r.name} : retrait du disque de secours', [Step('md.spare.remove', md, d, '—')],
+                          do, undo))
+    return units
+
+
+def _zaux_args(z) -> list[str]:
+    args = []
+    if z.spares:
+        args += ['spare', *z.spares]
+    if z.cache:
+        args += ['cache', *z.cache]
+    if z.log:
+        args += ['log', *(['mirror'] if len(z.log) == 2 else []), *z.log]
+    return args
+
+
+def _plan_zpool_aux(z, o: dict, libre, occupes: set) -> list[Unit]:
+    """Disques de secours, cache (L2ARC) et journal (SLOG) d'un pool existant : ajout (zpool add) / retrait
+    (zpool remove)."""
+    units = []
+    noms = {'spare': 'disque de secours', 'cache': 'cache SSD', 'log': 'journal SSD'}
+    for role, voulus, presents in (('spare', z.spares, o.get('spares', [])), ('cache', z.cache, o.get('cache', [])),
+                                   ('log', z.log, o.get('log', []))):
+        ajout = [d for d in voulus if d not in presents and d not in occupes]
+        retrait = [d for d in presents if d not in voulus and d not in occupes]
+        if ajout:
+            for d in ajout:
+                libre(d)
+            miroir = ['mirror'] if role == 'log' and len(ajout) == 2 else []
+
+            def do(role=role, ajout=ajout, miroir=miroir):
+                fault('zpool')
+                run(['zpool', 'add', '-f', z.name, role, *miroir, *ajout])
+
+            def undo(ajout=ajout):
+                for d in ajout:
+                    run(['zpool', 'remove', z.name, d], check=False)
+            units.append(Unit('zpool', f'Pool ZFS {z.name} : {noms[role]}',
+                              [Step(f'zpool.add.{role}', z.name, '—', ', '.join(ajout))], do, undo))
+        if retrait:
+            def do(retrait=retrait):
+                for d in retrait:
+                    run(['zpool', 'remove', z.name, d])
+
+            def undo(role=role, retrait=retrait):
+                run(['zpool', 'add', '-f', z.name, role, *retrait], check=False)
+            units.append(Unit('zpool', f'Pool ZFS {z.name} : retrait {noms[role]}',
+                              [Step(f'zpool.remove.{role}', z.name, ', '.join(retrait), '—')], do, undo))
+    return units
+
+
+def zfs_props_voulues(v: Volume) -> dict[str, str | None]:
+    """Propriétés ZFS désirées d'un dataset / zvol ; None = héritée (zfs inherit) ou absente (quota « none »)."""
+    p: dict[str, str | None] = {'compression': None if v.compression == 'inherit' else v.compression,
+                                'dedup': 'on' if v.dedup else None}
+    if v.fs == 'zfs':
+        taille = f'{v.size_gib * GIB}' if v.size_gib else None
+        p['refquota'] = taille if v.zfs_quota == 'refquota' else None
+        p['quota'] = taille if v.zfs_quota == 'quota' else None
+        p['refreservation'] = f'{v.reserve_gib * GIB}' if v.reserve_gib else None
+    return p
+
+
+QUOTAS_ZFS = ('refquota', 'quota', 'refreservation')
+
+
+def _zfs_prop_actuelle(o: dict, prop: str) -> str | None:
+    x = (o.get('zfs') or {}).get(prop) or {}
+    val = x.get('value')
+    if prop in QUOTAS_ZFS:
+        return None if val in (None, '', '-', '0', 'none') else val
+    if prop == 'dedup':
+        return None if val in (None, 'off') else 'on'
+    return val if x.get('local') else None
+
+
+def _zfs_set(ds: str, prop: str, val: str | None):
+    if val is None:
+        if prop in QUOTAS_ZFS:
+            run(['zfs', 'set', f'{prop}=none', ds])
+        else:
+            run(['zfs', 'inherit', prop, ds])
+    else:
+        run(['zfs', 'set', f'{prop}={val}', ds])
+
+
+def _aff(prop: str, val: str | None) -> str:
+    if val is None:
+        return 'aucune' if prop in QUOTAS_ZFS else 'héritée' if prop == 'compression' else 'non'
+    return _gib(int(val)) if prop in QUOTAS_ZFS else val
+
+
+def _unit_zfs_props(v: Volume, o: dict) -> Unit | None:
+    ds = o.get('dataset') or f'{v.zpool}/{v.name}'
+    voulu = zfs_props_voulues(v)
+    avant = {k: _zfs_prop_actuelle(o, k) for k in voulu}
+    diff = {k: x for k, x in voulu.items() if x != avant[k]}
+    if not diff:
+        return None
+    # ordre : on relâche une limite avant d'en poser une autre (quota ⇄ refquota, réservation sous la limite)
+    ordre = sorted(diff, key=lambda k: (diff[k] is not None, k))
+
+    def do():
+        fault('volume')
+        for k in ordre:
+            _zfs_set(ds, k, diff[k])
+
+    def undo():
+        for k in reversed(ordre):
+            _zfs_set(ds, k, avant[k])
+    impact = ''
+    if diff.get('dedup') == 'on':
+        impact = ('déduplication : table en mémoire vive (compter 1 à 5 Gio de RAM par Tio de données uniques) ; '
+                  's\'applique aux nouvelles écritures')
+    elif 'compression' in diff:
+        impact = 's\'applique aux nouvelles écritures (les données déjà écrites restent telles quelles)'
+    return Unit('volume', f'Propriétés ZFS de {v.name}', [Step(f'zfs.set.{k}', ds, _aff(k, avant[k]), _aff(k, diff[k]))
+                                                         for k in ordre], do, undo, impact=impact)
+
+
+def _vdo_pool(v: Volume) -> str:
+    return f'{v.name}_vpool'        # « _ » interdit dans les noms de volume : aucune collision possible
+
+
+def _vdo_set(pool: str, avant: tuple, apres: tuple):
+    # lvchange refuse une option déjà à la valeur demandée (code 5, « already uses ») : seulement ce qui change
+    yn = lambda b: 'y' if b else 'n'
+    argv = ['lvchange']
+    if bool(avant[0]) != bool(apres[0]):
+        argv += ['--compression', yn(apres[0])]
+    if bool(avant[1]) != bool(apres[1]):
+        argv += ['--deduplication', yn(apres[1])]
+    if len(argv) > 1:
+        run(argv + [pool])
+
+
+def _unit_vdo_montage(v: Volume) -> Unit | None:
+    """Unité de montage d'un volume VDO créée avant les correctifs du 2026-12-23 (sans « discard », sans
+    kstore-vdo.service) : réécrite, puis remontage à chaud avec discard."""
+    if v.fs == 'none':
+        return None
+    chemin = f'{UNIT_DIR}/{_unit_name(v.mountpoint)}'
+    texte = read(chemin, '') or ''
+    m = re.search(r'^What=/dev/disk/by-uuid/(\S+)$', texte, re.M)
+    if not m:
+        return None
+    voulu = _mount_unit_text(v, m.group(1), _backing(v))
+    if texte == voulu:
+        return None
+
+    def do():
+        write_atomic(chemin, voulu)
+        systemctl('daemon-reload')
+        run(['mount', '-o', 'remount,discard', v.mountpoint])
+
+    def undo():
+        write_atomic(chemin, texte)
+        systemctl('daemon-reload')
+    return Unit('volume', f'Montage de {v.name} (VDO) mis à jour',
+                [Step('mount.unit', v.mountpoint, 'ancienne unité', 'discard + activation kstore-vdo.service')],
+                do, undo, impact='sans arrêt du volume ; les blocs effacés sont rendus au pool VDO')
+
+
+def _plan_vdo_existant(v: Volume, o: dict) -> list[Unit]:
+    units = []
+    vd = o['vdo']
+    pool = f'{v.vg}/{vd.get("pool") or _vdo_pool(v)}'
+    comp, dedup = v.compression != 'off', v.dedup
+    if (comp, dedup) != (vd.get('compression'), vd.get('dedup')):
+        avant = (vd.get('compression'), vd.get('dedup'))
+        yn = lambda b: 'y' if b else 'n'
+        units.append(Unit('volume', f'VDO de {v.name}',
+                          [Step('vdo.set', pool, f'compression {yn(avant[0])}, déduplication {yn(avant[1])}',
+                                f'compression {yn(comp)}, déduplication {yn(dedup)}')],
+                          lambda: _vdo_set(pool, avant, (comp, dedup)), lambda: _vdo_set(pool, (comp, dedup), avant),
+                          impact='s\'applique aux nouvelles écritures'))
+    taille = vd.get('pool_size') or 0
+    if v.vdo_pool_gib * GIB > taille + (64 << 20):
+        units.append(Unit('grow', f'Pool VDO de {v.name} agrandi',
+                          [Step('lv.extend', pool, _gib(taille), f'{v.vdo_pool_gib} Gio')],
+                          lambda: run(['lvextend', '-L', f'{v.vdo_pool_gib}G', pool]), None,
+                          impact='irréversible : un pool VDO ne se réduit pas'))
+    elif v.vdo_pool_gib * GIB < taille - (64 << 20):
+        raise PlanError(f'volume {v.name} : réduction du pool VDO impossible')
+    return units
+
+
+def _cache_lv(v: Volume) -> str:
+    return f'{v.name}_cache'
+
+
+def _cache_attach(v: Volume):
+    lv = f'{v.vg}/{v.name}'
+    run(['pvcreate', '-y', v.cache])
+    run(['vgextend', v.vg, v.cache])
+    run(['pvchange', '--addtag', f'kstore-cache:{v.name}', v.cache])
+    run(['lvcreate', '-y', '-n', _cache_lv(v), '-l', '100%PVS', v.vg, v.cache])
+    run(['lvconvert', '-y', '--type', 'cache', '--cachevol', _cache_lv(v), '--cachemode', v.cache_mode, lv])
+
+
+def _cache_detach(vg: str, vol: str, disk: str | None):
+    """Détache le cache (écriture différée : vidage des blocs en attente d'abord) puis rend le disque."""
+    run(['lvconvert', '-y', '--uncache', f'{vg}/{vol}'], check=False, timeout=7200)
+    if disk:
+        run(['vgreduce', vg, disk], check=False)
+        run(['pvremove', '-y', disk], check=False)
+
+
+def _unit_cache_attach(v: Volume, libre) -> Unit:
+    libre(v.cache)
+    return Unit('volume', f'Cache SSD de {v.name}', [Step('lvmcache.attach', f'{v.vg}/{v.name}', '—',
+                                                           f'{os.path.basename(v.cache)} ({v.cache_mode})')],
+                lambda: (fault('volume'), _cache_attach(v)), lambda: _cache_detach(v.vg, v.name, v.cache),
+                impact='écriture différée (writeback) : la perte du SSD perd les écritures pas encore recopiées'
+                if v.cache_mode == 'writeback' else '')
+
+
+def _plan_cache_existant(v: Volume, o: dict, libre) -> list[Unit]:
+    c = o.get('cache')
+    if not v.cache and not c:
+        return []
+    if v.cache and not c:
+        return [_unit_cache_attach(v, libre)]
+    if c and not v.cache:
+        return [Unit('volume', f'Retrait du cache SSD de {v.name}', [Step('lvmcache.detach', f'{v.vg}/{v.name}',
+                                                                         os.path.basename(c['disk'] or '?'), '—')],
+                     lambda: _cache_detach(v.vg, v.name, c['disk']), None,
+                     impact='le disque de cache est rendu (vidé puis retiré du groupe)')]
+    if c['disk'] != v.cache:
+        raise PlanError(f'volume {v.name} : changer de disque de cache = retirer le cache puis en ajouter un')
+    if c.get('mode') and c['mode'] != v.cache_mode:
+        avant = c['mode']
+        return [Unit('volume', f'Mode du cache SSD de {v.name}', [Step('lvmcache.mode', f'{v.vg}/{v.name}', avant,
+                                                                      v.cache_mode)],
+                     lambda: run(['lvchange', '-y', '--cachemode', v.cache_mode, f'{v.vg}/{v.name}'], timeout=7200),
+                     lambda: run(['lvchange', '-y', '--cachemode', avant, f'{v.vg}/{v.name}'], timeout=7200))]
+    return []
+
+
+def _plan_jbod_existant(v: Volume, o: dict, libre) -> list[Unit]:
+    actuels = o['backing']['jbod']
+    retires = [d for d in actuels if d not in v.jbod]
+    if retires:
+        raise PlanError(f'JBOD {v.name} : un disque ne se retire pas (ses fichiers seraient perdus) : '
+                        f'{", ".join(os.path.basename(d) for d in retires)}')
+    nouveaux = [d for d in v.jbod if d not in actuels]
+    if not nouveaux:
+        return []
+    for d in nouveaux:
+        libre(d)
+
+    def do():
+        fault('grow')
+        for d in nouveaux:
+            _jbod_add_branch(v, d)
+            # ajout à chaud (mergerfs : fichier de contrôle .mergerfs, attribut user.mergerfs.branches, « +> » = à la fin)
+            run(['setfattr', '-n', 'user.mergerfs.branches', '-v', f'+>{jbod_branch(v.name, d)}',
+                 f'{v.mountpoint}/.mergerfs'])
+        write_atomic(f'{UNIT_DIR}/{_unit_name(v.mountpoint)}', _mergerfs_unit_text(v, v.jbod))
+        systemctl('daemon-reload')
+    return [Unit('grow', f'JBOD {v.name} agrandi', [Step('mergerfs.add', v.name, f'{len(actuels)} disques',
+                                                         f'{len(v.jbod)} disques')], do, None,
+                 impact='irréversible : le disque ajouté reçoit de nouveaux fichiers')]
+
 def _thin_create(vg):
     tp = vg.thin_pool
     run(['lvcreate', '--type', 'thin-pool', '-L', f'{tp.size_gib}G', '-n', tp.name, '--addtag', TAG, vg.name])
@@ -812,9 +1442,36 @@ def _unit_volume_create(v: Volume, libre) -> Unit:
                                                           else '') + (' + quotas' if v.quota else '')))
         steps.append(Step('mount.enable', v.mountpoint, '—', 'monté'))
 
+    if v.jbod:
+        for d in v.jbod:
+            libre(d)
+        steps = [Step('fs.mkfs', f'{v.name} ({len(v.jbod)} disques)', '—', f'{v.fs} sur chaque disque'),
+                 Step('mergerfs.mount', v.mountpoint, '—', f'JBOD mergerfs de {len(v.jbod)} disques')]
+    if v.vdo:
+        steps[0] = Step('lv.create', f'{v.vg}/{v.name}', '—', f'VDO {v.size_gib} Gio logiques sur {v.vdo_pool_gib} Gio '
+                        f'(compression {"non" if v.compression == "off" else "LZ4"}, '
+                        f'déduplication {"oui" if v.dedup else "non"})')
+    if v.zpool:
+        props = {k: x for k, x in zfs_props_voulues(v).items() if x is not None and k not in ('refquota', 'quota')}
+        if props:
+            steps.append(Step('zfs.props', f'{v.zpool}/{v.name}', '—', ', '.join(f'{k}={_aff(k, x)}'
+                                                                               for k, x in props.items())))
+
     def do():
         fault('volume')
-        if v.vg:
+        if v.jbod:
+            for d in v.jbod:
+                _jbod_add_branch(v, d)
+            _jbod_enable(v, v.jbod)
+            return
+        if v.vg and v.vdo:
+            yn = lambda b: 'y' if b else 'n'
+            run(['lvcreate', '-y', '--type', 'vdo', '-n', v.name, '--addtag', TAG, '-L', f'{v.vdo_pool_gib}G',
+                 '-V', f'{v.size_gib}G', '--compression', yn(v.compression != 'off'), '--deduplication', yn(v.dedup),
+                 f'{v.vg}/{_vdo_pool(v)}'], timeout=1800)
+            # lvcreate --type vdo pose --addtag sur le pool seulement (vérifié, lvm2 2.03.31) : le volume aussi
+            run(['lvchange', '--addtag', TAG, f'{v.vg}/{v.name}'])
+        elif v.vg:
             argv = ['lvcreate', '-y', '-n', v.name, '--addtag', TAG]
             vgobj_thin = v.thin
             if vgobj_thin:
@@ -824,13 +1481,16 @@ def _unit_volume_create(v: Volume, libre) -> Unit:
                 argv += ['-L', f'{v.size_gib}G', '-W', 'y', v.vg]
             run(argv)
         elif v.zpool:
+            opts = []
+            for k, x in zfs_props_voulues(v).items():
+                if x is not None:
+                    opts += ['-o', f'{k}={x}']
             if v.fs == 'none':
-                run(['zfs', 'create', '-V', f'{v.size_gib}G', '-o', f'kstore:volume={v.name}', f'{v.zpool}/{v.name}'])
+                run(['zfs', 'create', '-V', f'{v.size_gib}G', '-o', f'kstore:volume={v.name}', *opts,
+                     f'{v.zpool}/{v.name}'])
             else:
-                argv = ['zfs', 'create', '-o', f'mountpoint={v.mountpoint}', '-o', f'kstore:volume={v.name}']
-                if v.size_gib:
-                    argv += ['-o', f'refquota={v.size_gib}G']
-                run(argv + [f'{v.zpool}/{v.name}'])
+                run(['zfs', 'create', '-o', f'mountpoint={v.mountpoint}', '-o', f'kstore:volume={v.name}', *opts,
+                     f'{v.zpool}/{v.name}'])
             return
         if v.fs in ('ext4', 'xfs'):
             dev = volume_device(v)
@@ -838,15 +1498,27 @@ def _unit_volume_create(v: Volume, libre) -> Unit:
             _enable_mount(v)
 
     def undo():
+        if v.jbod:
+            _disable_mount(v)
+            for d in v.jbod:
+                _jbod_remove_branch(v.name, d)
+            return
         if v.mountpoint and v.fs != 'zfs':
             _disable_mount(v)
         if v.vg:
             run(['lvremove', '-y', f'{v.vg}/{v.name}'], check=False)
+            if v.vdo:
+                run(['lvremove', '-y', f'{v.vg}/{_vdo_pool(v)}'], check=False)
         elif v.zpool:
             run(['zfs', 'destroy', '-r', f'{v.zpool}/{v.name}'], check=False)
         elif v.disk or v.md:
             run(['wipefs', '-a', volume_device(v)], check=False)
-    return Unit('volume', f'Volume {v.name}', steps, do, undo)
+    impact = ''
+    if v.jbod:
+        impact = ('aucune redondance : la perte d\'un disque perd seulement les fichiers de ce disque')
+    elif v.dedup and v.zpool:
+        impact = 'déduplication : table en mémoire vive (compter 1 à 5 Gio de RAM par Tio de données uniques)'
+    return Unit('volume', f'Volume {v.name}', steps, do, undo, impact=impact)
 
 
 def _thin_pool_name(vg):
@@ -865,8 +1537,7 @@ def _unit_volume_grow(v: Volume, actuel: int) -> Unit:
         if v.vg:
             run(['lvextend', '-L', f'{v.size_gib}G', f'{v.vg}/{v.name}'])
         elif v.zpool:
-            prop = 'volsize' if v.fs == 'none' else 'refquota'
-            run(['zfs', 'set', f'{prop}={v.size_gib}G', f'{v.zpool}/{v.name}'])
+            run(['zfs', 'set', f'volsize={v.size_gib}G', f'{v.zpool}/{v.name}'])
             return
         if v.fs == 'ext4':
             run(['resize2fs', volume_device(v)], timeout=3600)
@@ -890,9 +1561,19 @@ def _unit_volume_delete(name: str, o: dict) -> Unit:
                 snapshot_delete(s['id'])
         b = o['backing']
         if 'vg' in b:
+            if o.get('cache'):
+                _cache_detach(b['vg'], name, o['cache'].get('disk'))
             run(['lvremove', '-y', f'{b["vg"]}/{name}'])
+            if o.get('vdo') and o['vdo'].get('pool'):
+                run(['lvremove', '-y', f'{b["vg"]}/{o["vdo"]["pool"]}'], check=False)
         elif 'zpool' in b:
             run(['zfs', 'destroy', '-r', o['dataset']])
+        elif 'jbod' in b:
+            for d in b['jbod']:
+                _jbod_remove_branch(name, d)
+            jd = f'{JBOD_ROOT}/{name}'
+            if os.path.isdir(jd) and not os.listdir(jd):
+                os.rmdir(jd)
         else:
             run(['wipefs', '-a', o['dev']])
         mp = o.get('mountpoint')
@@ -934,11 +1615,56 @@ def _project_of(path: str) -> int | None:
     return int(tok[0]) if tok and tok[0].isdigit() else None
 
 
+def _zds(v: Volume) -> str:
+    return f'{v.zpool}/{v.name}'
+
+
+def zfs_get(ds: str, prop: str) -> str | None:
+    p = run(['zfs', 'get', '-H', '-p', '-o', 'value', prop, ds], check=False, quiet=True)
+    val = p.stdout.strip()
+    return None if p.returncode or val in ('', '-', '0', 'none') else val
+
+
+def _zfs_project_of(path: str) -> int | None:
+    """zfs project -d <dossier> : « <identifiant> <P|-> <chemin> »."""
+    p = run(['zfs', 'project', '-d', path], check=False, quiet=True)
+    tok = p.stdout.split()
+    return int(tok[0]) if p.returncode == 0 and tok and tok[0].isdigit() else None
+
+
+def _plan_quota_zfs(q, v: Volume) -> Unit | None:
+    """Quota de dossier sur un dataset ZFS : identifiant de projet hérité (zfs project -s) + projectquota@<id>."""
+    path = f'{v.mountpoint}/{q.subpath}'
+    ds = _zds(v)
+    voulu = str(q.hard_gib * GIB)
+    cur = zfs_get(ds, f'projectquota@{q.project_id}')
+    proj = _zfs_project_of(path) if os.path.isdir(path) else None
+    if proj == q.project_id and cur == voulu:
+        return None
+
+    def do():
+        fault('quota')
+        os.makedirs(path, exist_ok=True)
+        run(['zfs', 'project', '-p', str(q.project_id), '-rs', path])
+        run(['zfs', 'set', f'projectquota@{q.project_id}={voulu}', ds])
+
+    def undo():
+        run(['zfs', 'set', f'projectquota@{q.project_id}={cur or "none"}', ds], check=False)
+    return Unit('quota', f'Quota {q.volume}/{q.subpath}',
+                [Step('quota.set', f'{q.volume}/{q.subpath} (projet {q.project_id})', _aff('quota', cur),
+                      f'{q.hard_gib} Gio')], do, undo)
+
+
 def plan_quotas(desired: DesiredState, applied: DesiredState | None) -> list[Unit]:
     units = []
     vols = {v.name: v for v in desired.volumes}
     for q in desired.quotas:
         v = vols[q.volume]
+        if v.fs == 'zfs':
+            u = _plan_quota_zfs(q, v)
+            if u:
+                units.append(u)
+            continue
         path = f'{v.mountpoint}/{q.subpath}'
         rep = quota_report(v.mountpoint) if os.path.ismount(v.mountpoint) else {}
         cur = rep.get(q.project_id)
@@ -966,6 +1692,13 @@ def plan_quotas(desired: DesiredState, applied: DesiredState | None) -> list[Uni
         for q in applied.quotas:
             if (q.volume, q.project_id) not in voulus and q.volume in vols:
                 v = vols[q.volume]
+                if v.fs == 'zfs':
+                    units.append(Unit('quota', f'Retrait du quota {q.volume}/{q.subpath}',
+                                      [Step('quota.unset', f'{q.volume}/{q.subpath}', f'{q.hard_gib} Gio', 'illimité')],
+                                      lambda q=q, v=v: run(['zfs', 'set', f'projectquota@{q.project_id}=none', _zds(v)]),
+                                      lambda q=q, v=v: run(['zfs', 'set', f'projectquota@{q.project_id}={q.hard_gib}G',
+                                                            _zds(v)])))
+                    continue
                 units.append(Unit('quota', f'Retrait du quota {q.volume}/{q.subpath}',
                                   [Step('quota.unset', f'{q.volume}/{q.subpath}', f'{q.hard_gib} Gio', 'illimité')],
                                   lambda q=q, v=v: run(['setquota', '-P', str(q.project_id), '0', '0', '0', '0',
@@ -1045,6 +1778,190 @@ def plan_snapshot_timers(desired: DesiredState) -> list[Unit]:
             systemctl('enable', '--now', f'{TIMER_PREFIX}{name}.timer')
         units.append(Unit('snapshot', f'Retrait de la politique {name}', [Step('timer.remove', name, 'active', '—')],
                           do, undo, impact='les snapshots existants sont conservés'))
+    return units
+
+
+# --------------------------------------------------------------------------------------------- quotas utilisateur
+def _quota_ligne(mountpoint: str, user: str):
+    # --filesystem=chemin : ce seul système de fichiers (« -f » prendrait le nom d'utilisateur pour un point de montage)
+    return run(['quota', '-v', '-w', '-p', '-u', f'--filesystem={mountpoint}', '--', user], check=False, quiet=True)
+
+
+def user_quota_ext(mountpoint: str, user: str) -> tuple[int, int] | None:
+    """Limites (Kio) d'un utilisateur sur un volume ext4 / XFS (quota -v : ligne affichée même sans occupation)."""
+    p = _quota_ligne(mountpoint, user)
+    for line in p.stdout.splitlines():
+        f = line.split()
+        if f and f[0].startswith('/dev/') and len(f) >= 4:
+            try:
+                return int(f[2].rstrip('*')), int(f[3])
+            except ValueError:
+                return None
+    return (0, 0) if p.returncode == 0 else None
+
+
+def _quota_user_on(v: Volume):
+    """Quotas utilisateur appliqués : ext4 (fonction « quota ») → quotaon -u si besoin ; XFS → montage avec uquota."""
+    if v.fs == 'ext4':
+        etat = run(['quotaon', '-p', '-u', v.mountpoint], check=False, quiet=True).stdout
+        if ' is on' not in etat:
+            run(['quotaon', '-u', v.mountpoint])
+    elif v.fs == 'xfs':
+        etat = run(['xfs_quota', '-x', '-c', 'state -u', v.mountpoint], check=False, quiet=True).stdout
+        if not re.search(r'Enforcement:\s*ON', etat):
+            raise PlanError(f'volume {v.name} : quotas utilisateur XFS inactifs (volume monté sans uquota, créé avant '
+                            'la 1.7.0) ; le remonter (redémarrage) après mise à jour')
+
+
+def plan_user_quotas(desired: DesiredState, applied: DesiredState | None) -> list[Unit]:
+    units = []
+    vols = {v.name: v for v in desired.volumes}
+    for q in desired.user_quotas:
+        v = vols[q.volume]
+        if v.fs == 'zfs':
+            ds, cle = _zds(v), f'userquota@{q.user}'
+            cur = zfs_get(ds, cle)
+            voulu = str(q.hard_gib * GIB)
+            if cur == voulu:
+                continue
+            units.append(Unit('quota', f'Quota de {q.user} sur {q.volume}',
+                              [Step('quota.user', f'{q.volume} · {q.user}', _aff('quota', cur), f'{q.hard_gib} Gio')],
+                              lambda ds=ds, cle=cle, voulu=voulu: (fault('quota'), run(['zfs', 'set', f'{cle}={voulu}', ds])),
+                              lambda ds=ds, cle=cle, cur=cur: run(['zfs', 'set', f'{cle}={cur or "none"}', ds],
+                                                                  check=False)))
+            continue
+        if not os.path.ismount(v.mountpoint):
+            cur = None
+        else:
+            cur = user_quota_ext(v.mountpoint, q.user)
+        soft, hard = q.soft_gib << 20, q.hard_gib << 20
+        if cur == (soft, hard):
+            continue
+
+        def do(q=q, v=v, soft=soft, hard=hard):
+            fault('quota')
+            _quota_user_on(v)
+            run(['setquota', '-u', q.user, str(soft), str(hard), '0', '0', v.mountpoint])
+
+        def undo(q=q, v=v, cur=cur):
+            s0, h0 = cur or (0, 0)
+            run(['setquota', '-u', q.user, str(s0), str(h0), '0', '0', v.mountpoint], check=False)
+        units.append(Unit('quota', f'Quota de {q.user} sur {q.volume}',
+                          [Step('quota.user', f'{q.volume} · {q.user}', f'{(cur or (0, 0))[1] >> 20} Gio' if cur and cur[1]
+                                else 'illimité', f'{q.soft_gib}/{q.hard_gib} Gio')], do, undo))
+    if applied:
+        voulus = {(q.volume, q.user.lower()) for q in desired.user_quotas}
+        for q in applied.user_quotas:
+            if (q.volume, q.user.lower()) in voulus or q.volume not in vols:
+                continue
+            v = vols[q.volume]
+            if v.fs == 'zfs':
+                do = lambda q=q, v=v: run(['zfs', 'set', f'userquota@{q.user}=none', _zds(v)])
+                undo = lambda q=q, v=v: run(['zfs', 'set', f'userquota@{q.user}={q.hard_gib}G', _zds(v)])
+            else:
+                do = lambda q=q, v=v: run(['setquota', '-u', q.user, '0', '0', '0', '0', v.mountpoint])
+                undo = lambda q=q, v=v: run(['setquota', '-u', q.user, str(q.soft_gib << 20), str(q.hard_gib << 20),
+                                             '0', '0', v.mountpoint])
+            units.append(Unit('quota', f'Retrait du quota de {q.user} sur {q.volume}',
+                              [Step('quota.user.unset', f'{q.volume} · {q.user}', f'{q.hard_gib} Gio', 'illimité')],
+                              do, undo))
+    return units
+
+
+def user_quota_usage(state: DesiredState) -> list[dict]:
+    """Occupation des quotas utilisateur de l'état appliqué (affichage)."""
+    vols = {v.name: v for v in state.volumes}
+    out = []
+    for q in state.user_quotas:
+        v = vols.get(q.volume)
+        used = None
+        if v and v.fs == 'zfs':
+            u = zfs_get(_zds(v), f'userused@{q.user}')
+            used = int(u) if u and u.isdigit() else 0
+        elif v and v.mountpoint and os.path.ismount(v.mountpoint):
+            p = _quota_ligne(v.mountpoint, q.user)
+            for line in p.stdout.splitlines():
+                f = line.split()
+                if f and f[0].startswith('/dev/') and len(f) >= 2 and f[1].rstrip('*').isdigit():
+                    used = int(f[1].rstrip('*')) * 1024
+        out.append({'volume': q.volume, 'user': q.user, 'used': used, 'hard': q.hard_gib * GIB})
+    return out
+
+
+# --------------------------------------------------------------------------------------------- tâches planifiées
+JOB_PREFIX = 'kstore-job-'
+
+
+def _job_oncalendar(j) -> str:
+    return {'daily': f'*-*-* {j.at}:00', 'weekly': f'{j.weekday} *-*-* {j.at}:00',
+            'monthly': f'*-*-{j.day:02d} {j.at}:00'}[j.schedule]
+
+
+def job_timer_files(j):
+    svc = (f'# kstore-job: {j.name}\n[Unit]\nDescription=kstore : tâche planifiée {j.name} ({j.kind} {j.target})\n'
+           f'[Service]\nType=oneshot\nExecStart=/usr/sbin/kstore-ctl job-run {j.name}\n')
+    tim = (f'# kstore-job: {j.name}\n[Unit]\nDescription=kstore : minuterie de la tâche {j.name}\n'
+           f'[Timer]\nOnCalendar={_job_oncalendar(j)}\nPersistent=true\nUnit={JOB_PREFIX}{j.name}.service\n'
+           '[Install]\nWantedBy=timers.target\n')
+    return svc, tim
+
+
+def plan_storage_jobs(desired: DesiredState) -> list[Unit]:
+    """Minuteries systemd des tâches planifiées (comme les snapshots) ; une tâche désactivée n'a pas de minuterie."""
+    units = []
+    voulus = set()
+    noms_kind = {'md-check': 'vérification RAID', 'zfs-scrub': 'scrub ZFS', 'smart-long': 'test SMART long'}
+    for j in desired.storage_jobs:
+        if not j.enabled:
+            continue
+        voulus.add(j.name)
+        svc, tim = job_timer_files(j)
+        f_svc, f_tim = f'{UNIT_DIR}/{JOB_PREFIX}{j.name}.service', f'{UNIT_DIR}/{JOB_PREFIX}{j.name}.timer'
+        if read(f_svc) == svc and read(f_tim) == tim:
+            continue
+        old = (read(f_svc), read(f_tim))
+
+        def do(j=j, svc=svc, tim=tim, f_svc=f_svc, f_tim=f_tim):
+            fault('job')
+            write_atomic(f_svc, svc)
+            write_atomic(f_tim, tim)
+            systemctl('daemon-reload')
+            systemctl('enable', '--now', f'{JOB_PREFIX}{j.name}.timer')
+
+        def undo(j=j, old=old, f_svc=f_svc, f_tim=f_tim):
+            if old[0] is None:
+                systemctl('disable', '--now', f'{JOB_PREFIX}{j.name}.timer', check=False)
+                for f in (f_svc, f_tim):
+                    if os.path.exists(f):
+                        os.unlink(f)
+            else:
+                write_atomic(f_svc, old[0])
+                write_atomic(f_tim, old[1])
+            systemctl('daemon-reload')
+        quand = {'daily': f'chaque jour à {j.at}', 'weekly': f'{j.weekday} à {j.at}',
+                 'monthly': f'le {j.day} du mois à {j.at}'}[j.schedule]
+        units.append(Unit('job', f'Tâche {j.name}', [Step('timer.set', j.name, 'existante' if old[0] else '—',
+                                                          f'{noms_kind[j.kind]} {j.target} · {quand}')], do, undo))
+    for f in glob.glob(f'{UNIT_DIR}/{JOB_PREFIX}*.timer'):
+        name = os.path.basename(f)[len(JOB_PREFIX):-len('.timer')]
+        if name in voulus:
+            continue
+        svc_old, tim_old = read(f.replace('.timer', '.service')), read(f)
+
+        def do(name=name, f=f):
+            systemctl('disable', '--now', f'{JOB_PREFIX}{name}.timer', check=False)
+            for x in (f, f.replace('.timer', '.service')):
+                if os.path.exists(x):
+                    os.unlink(x)
+            systemctl('daemon-reload')
+
+        def undo(name=name, f=f, svc_old=svc_old, tim_old=tim_old):
+            write_atomic(f.replace('.timer', '.service'), svc_old or '')
+            write_atomic(f, tim_old or '')
+            systemctl('daemon-reload')
+            systemctl('enable', '--now', f'{JOB_PREFIX}{name}.timer')
+        units.append(Unit('job', f'Retrait de la minuterie {name}', [Step('timer.remove', name, 'active', '—')],
+                          do, undo, impact='l\'historique des exécutions est conservé'))
     return units
 
 

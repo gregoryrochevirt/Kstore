@@ -1,0 +1,41 @@
+[Unit]
+Description=kstore — passerelle S3 (kstore-s3gw, utilisateur kstore-s3 sans privilège)
+After=network-online.target kstore-agent.service local-fs.target zfs-mount.service
+Wants=network-online.target
+ConditionPathExists=/etc/kstore/s3/config.json
+
+[Service]
+Type=simple
+User=kstore-s3
+Group=kstore-s3
+# clé maîtresse (déchiffrement des secrets des clés d'accès) et certificat TLS de kstore remis par systemd : le compte
+# kstore-s3 ne lit ni /etc/kstore/secrets ni la clé privée TLS
+LoadCredential=master:/etc/kstore/secrets/s3-master
+LoadCredential=tls-cert:/etc/kstore/tls/cert.pem
+LoadCredential=tls-key:/etc/kstore/tls/key.pem
+Environment=KSTORE_S3_CONF=/etc/kstore/s3/config.json
+ExecStart=/usr/bin/python3 -I -m kstore.s3gw
+Restart=on-failure
+RestartSec=2
+UMask=0027
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/kstore
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

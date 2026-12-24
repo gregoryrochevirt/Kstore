@@ -127,7 +127,8 @@
       let s;
       try { s = await K.api('GET', '/api/updates/kstore', undefined, { noAuthRedirect: true }); } catch (_) { setTimeout(tick, 2000); return; }
       if (s.log) { log.textContent = s.log; log.scrollTop = log.scrollHeight; }
-      if (s.state === 'running') { setTimeout(tick, 2000); return; }
+      // clé USB : « essai » = nouvelle image écrite, la machine redémarre dessus (retour automatique en cas d'échec)
+      if (s.state === 'running' || s.state === 'essai') { setTimeout(tick, 3000); return; }
       K.clear(status);
       if (s.state === 'done') {
         status.append(K.pill((s.result || 'kstore ' + s.installed + ' installé') + '. Rechargement de l\'interface dans 3 s.', 'ok'));
@@ -138,6 +139,51 @@
       } else status.append(K.pill('État : ' + (s.state || 'inconnu') + ' · version installée ' + (s.installed || prevVersion), 'danger'));
     }
     setTimeout(tick, 2000);
+  }
+
+  /* clé USB : images système A/B en lecture seule, configuration enregistrée sur la clé seulement quand elle change */
+  function usbCard(us, admin) {
+    const emp = us.emplacements || {}, grub = us.grub || {}, conf = us.conf || {}, ram = us.ram || {}, pe = us.persist || {};
+    const der = pe.dernier || {}, ess = us.dernier_essai || {};
+    const ligne = (s) => {
+      const v = emp[s] || {};
+      const pills = [];
+      if (us.slot === s) pills.push(K.pill('démarrée', 'ok', false));
+      if (grub.kstore_slot === s) pills.push(K.pill('validée', 'info', false));
+      if (grub.kstore_try === s) pills.push(K.pill('essai au prochain démarrage', 'warn', false));
+      if (v.echec) pills.push(K.pill('n\'a pas démarré', 'danger', false));
+      return { s: s.toUpperCase(), v: v.version || '—', k: v.noyau || '—', d: v.construite ? K.date(v.construite) : '—', p: pills, ok: !!v.version, slot: s };
+    };
+    const autre = us.slot === 'a' ? 'b' : 'a';
+    const tbl = K.table([
+      { label: 'Emplacement', render: (r) => h('b', {}, r.s) }, { label: 'Version', key: 'v', cls: 'mono' }, { label: 'Noyau', key: 'k', cls: 'mono' },
+      { label: 'Écrite le', key: 'd' }, { label: 'État', render: (r) => r.p }], ['a', 'b'].map(ligne), { compact: true });
+    const essaiTxt = ess.etat === 'retour_arriere' ? K.note(ess.resultat || 'retour arrière', 'warn')
+      : ess.etat === 'reussi' ? K.note(ess.resultat || 'image validée', 'ok') : ess.etat === 'en_essai' ? K.note(K.t('Essai de l\'emplacement {s} en attente.', { s: (ess.slot || '?').toUpperCase() }), 'info') : null;
+    const body = h('div', { class: 'form' },
+      K.note(us.essai && !us.confirme ? 'Démarrage d\'essai en cours de validation : la configuration n\'est pas encore enregistrée sur la clé.'
+        : 'Système en lecture seule sur la clé, fonctionnement en RAM. La configuration est écrite sur la clé seulement quand elle change ; une mise à jour écrit l\'emplacement libre et y démarre, avec retour automatique si le démarrage échoue.', 'info'),
+      tbl, essaiTxt,
+      K.kv([['Dernier enregistrement', der.ts ? h('span', {}, K.date(der.ts) + ' (' + K.ago(der.ts) + ') · ', K.bytes(der.octets || 0)) : 'aucun depuis le démarrage'],
+        ['Enregistrements depuis le démarrage', String(pe.enregistrements_session || 0)],
+        ['Écrit sur la clé depuis le démarrage', us.ecrit_cle === null || us.ecrit_cle === undefined ? '—' : K.bytes(us.ecrit_cle)],
+        ['Partition de configuration', conf.taille ? K.bytes(conf.taille - conf.libre) + ' / ' + K.bytes(conf.taille) : '—'],
+        ['RAM utilisée par le système', ram.taille ? K.bytes(ram.utilise) + ' / ' + K.bytes(ram.taille) : '—'],
+        pe.erreur ? ['Erreur d\'enregistrement', K.pill(pe.erreur.message, 'danger', false)] : null]),
+      admin ? h('div', { class: 'btn-row' },
+        K.btn('Enregistrer la configuration maintenant', async () => {
+          const r = await K.post('/api/usb/save');
+          K.toast(r.enregistrement ? 'Configuration enregistrée sur la clé.' : 'Configuration inchangée : rien écrit sur la clé.', 'ok'); K.refresh();
+        }, '', {}, 'save'),
+        (emp[autre] || {}).version && !(emp[autre] || {}).echec ? K.btn(K.t('Démarrer sur l\'image de l\'emplacement {s}…', { s: autre.toUpperCase() }), () => {
+          const host = (K.host && K.host.hostname) || (K.setup && K.setup.hostname) || '';
+          K.confirmDanger(K.t('Démarrer sur l\'emplacement {s}', { s: autre.toUpperCase() }),
+            K.t('Redémarrage immédiat sur kstore {v} ; retour automatique à l\'image actuelle si elle ne démarre pas.', { v: emp[autre].version }), host, async (c, totp) => {
+              await K.post('/api/usb/basculer', { slot: autre, confirm: c, totp });
+              K.toast('Redémarrage demandé. L\'interface sera de retour dans une à deux minutes.', 'warn', 15000);
+            });
+        }, 'btn-danger', {}, 'rotate-ccw') : null) : null);
+    return K.card('Clé USB · images système A/B', body, null, 'layers');
   }
 
   K.pages.updates = {
@@ -194,6 +240,7 @@
           h('div', { class: 'muted' }, 'Nom, paquet et version contrôlés ; version supérieure à l\'installée exigée ; même retour arrière automatique.')));
       }
       el.append(K.card('kstore', kBody, null, 'package'));
+      if (ks.usb && ks.usb.actif) el.append(usbCard(ks.usb, admin));
 
       // ------------------------------------------------------------------ apt
       const sel = new Set();
@@ -351,13 +398,90 @@
     async render(el) {
       const revs = await K.get('/api/revisions');
       const ok = revs.filter((r) => r.status === 'applied').length;
-      el.append(K.pageHead('Configuration', 'Sauvegarde chiffrée de la configuration et historique des révisions', null,
+      el.append(K.pageHead('Configuration', 'Fichier de configuration, sauvegarde chiffrée et historique des révisions', null,
         { stats: [['git-branch', String(revs.length), 'révisions'], ['circle-check', String(ok), 'appliquées'], revs[0] ? ['clock', K.ago(revs[0].ts), 'dernière'] : null] }));
 
+      // ---- fichier de configuration (1.7.0) : export YAML, import avec aperçu des différences, nom + TOTP, audit
+      const fpass = K.input({ type: 'password', autocomplete: 'new-password' });
+      const ffile = h('input', { type: 'file', accept: '.yaml,.yml,.json,application/yaml,application/json', class: 'input', 'aria-label': 'fichier de configuration' });
+      const fipass = K.input({ type: 'password', autocomplete: 'off' });
+      const apercu = h('div');
+      const fb = await K.get('/api/config/firstboot').catch(() => ({}));
+      el.append(h('div', { class: 'grid' },
+        K.card('Exporter le fichier de configuration', K.form(
+          K.note('Fichier YAML (format kstore-config, version 1) : système, réseau, compte admin (hash), annuaire, haute disponibilité et stockage. Sans phrase de passe, aucun secret n\'est inclus ; avec, les secrets (TOTP, CHAP, Keycloak, jeton de mise à jour) sont chiffrés.'),
+          K.field('Phrase de passe des secrets (facultative)', fpass, '12 caractères minimum ; vide = secrets exclus'),
+          h('div', { class: 'btn-row' }, K.btn('Exporter', async () => {
+            const txt = await K.api('POST', '/api/config/file/export', { passphrase: fpass.value || undefined }, { text: true });
+            const blob = new Blob([txt], { type: 'application/yaml' });
+            const a = h('a', { href: URL.createObjectURL(blob), download: 'kstore-config-' + ((K.setup && K.setup.hostname) || 'kstore') + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.yaml' });
+            document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+            fpass.value = ''; K.toast('Fichier de configuration exporté.', 'ok');
+          }, 'btn-primary', {}, 'file-down'),
+          h('a', { class: 'btn btn-ghost', href: '/api/config/file/schema', target: '_blank', rel: 'noopener' }, K.icon('file-json'), 'Schéma JSON'))), null, 'file-down'),
+        K.card('Importer un fichier de configuration', K.form(
+          K.note('Le fichier est validé puis comparé à cette machine : rien n\'est modifié avant votre confirmation (nom de la machine + code TOTP). Le stockage passe ensuite par le plan habituel.'),
+          K.field('Fichier (YAML ou JSON)', ffile), K.field('Phrase de passe des secrets', fipass, 'seulement si le fichier contient des secrets chiffrés'),
+          h('div', { class: 'btn-row' }, K.btn('Vérifier et comparer', async () => {
+            if (!ffile.files.length) { K.toast('Choisir un fichier.', 'error'); return; }
+            const text = await ffile.files[0].text();
+            const pp = fipass.value;
+            K.clear(apercu).append(K.loading());
+            try {
+              const r = await K.post('/api/config/file/preview', { text, passphrase: pp || undefined });
+              montrerApercu(r, text, pp);
+            } catch (e) { K.clear(apercu).append(K.note(K.t('Fichier refusé : {e}', { e: K.t(e.detail || e.message) }), 'danger')); }
+          }, 'btn-primary', {}, 'file-search'))), null, 'file-up')));
+      if (fb && fb.found) {
+        el.append(K.card('Premier démarrage : fichier de configuration', K.form(
+          K.kv([['Source', fb.source], ['Date', K.date(fb.ts)], ['Résultat', fb.error ? 'refusé' : fb.ok ? 'appliqué' : 'partiel']]),
+          fb.error ? K.note(fb.error, 'danger') : null,
+          (fb.sections || []).length ? K.table([{ label: 'Section', render: (x) => x.section }, { label: 'Résultat', render: (x) => K.pill(x.ok ? 'ok' : 'échec', x.ok ? 'ok' : 'danger') }, { label: 'Détail', render: (x) => x.detail }], fb.sections, { compact: true }) : null), null, 'rocket'));
+      }
+      el.append(apercu);
+
+      function valeur(v) {
+        if (v === null || v === undefined) return h('span', { class: 'muted' }, '—');
+        return h('code', { class: 'mono' }, typeof v === 'string' ? v : JSON.stringify(v));
+      }
+      function montrerApercu(r, text, pp) {
+        const choix = {};
+        const blocs = r.sections.map((s) => {
+          const vide = !s.changes.length;
+          const c = K.check(s.title, !vide && s.applicable, { disabled: vide || !s.applicable });
+          choix[s.key] = c.input;
+          return h('div', { class: 'form' }, h('div', { class: 'inline' }, c.el,
+            vide ? K.pill('identique', 'off', 'check') : K.pill(K.plural(s.changes.length, 'différence'), 'warn', 'git-compare'),
+            s.applicable ? null : K.pill('non applicable', 'danger', 'ban')),
+          s.note ? K.note(s.note, s.applicable ? 'info' : 'warn') : null,
+          (s.destructive || []).length ? K.note(K.t('Disque effacé : {d}', { d: s.destructive.join(', ') }), 'danger') : null,
+          vide ? null : K.advanced(K.t('Différences ({n})', { n: s.changes.length }), K.table([{ label: 'Champ', render: (x) => h('code', { class: 'mono' }, x.path) }, { label: 'Actuel', render: (x) => valeur(x.before) }, { label: 'Fichier', render: (x) => valeur(x.after) }], s.changes.slice(0, 300), { compact: true })));
+        });
+        const host = (K.setup && K.setup.hostname) || '';
+        K.clear(apercu).append(K.card('Aperçu de l\'import', K.form(
+          r.meta && r.meta.source_host ? K.note(K.t('Fichier exporté de {h} le {d} (kstore {v}).', { h: r.meta.source_host, d: r.meta.created || '?', v: r.meta.kstore_version || '?' })) : null,
+          (r.install_only || []).length ? K.note(K.t('Sections lues seulement à l\'installation (ISO), ignorées ici : {s}.', { s: r.install_only.join(', ') })) : null,
+          blocs,
+          h('div', { class: 'btn-row' }, K.btn('Appliquer les sections cochées', () => {
+            const sections = Object.keys(choix).filter((k) => choix[k].checked);
+            if (!sections.length) { K.toast('Aucune section cochée.', 'error'); return; }
+            const autres = sections.filter((k) => k !== 'storage');
+            K.confirmDanger('Importer la configuration', K.t('Sections appliquées : {s}. Le réseau éventuel est appliqué en essai, à confirmer dans la page Réseau.', { s: sections.map((k) => K.t(r.sections.find((s) => s.key === k).title)).join(', ') }), host, async (c, totp) => {
+              if (autres.length) {
+                const a = await K.post('/api/config/file/apply', { text, passphrase: pp || undefined, sections: autres, confirm: c, totp });
+                await K.watchJob(a.job, 'Import de la configuration', { icon: 'file-up' });
+              }
+              if (sections.includes('storage') && r.storage_desired) await K.planApply(r.storage_desired, {}, { reason: 'import du fichier de configuration' });
+              K.refresh();
+            });
+          }, 'btn-primary', {}, 'play'))), null, 'git-compare'));
+      }
+
+      // ---- sauvegarde chiffrée au format 1.6 (toujours lisible)
       const pass = K.input({ type: 'password', autocomplete: 'new-password' });
       const file = h('input', { type: 'file', accept: 'application/json,.json', class: 'input', 'aria-label': 'fichier de configuration' });
       const ipass = K.input({ type: 'password', autocomplete: 'off' });
-      el.append(h('div', { class: 'grid' },
+      el.append(K.advanced('Sauvegarde complète (format 1.6)', h('div', { class: 'grid' },
         K.card('Exporter la configuration', K.form(
           K.note('Fichier JSON : état désiré, réglages (Keycloak, mises à jour) et secrets (CHAP, secret OIDC) chiffrés avec la phrase de passe.'),
           K.field('Phrase de passe', pass, '12 caractères minimum ; indispensable pour réimporter'),
@@ -378,7 +502,7 @@
             const r = await K.post('/api/config/import', { document: doc, passphrase: ipass.value });
             ipass.value = '';
             await K.showPlan(r.desired, {}, r.plan, { reason: 'import de configuration' });
-          }, 'btn-primary', {}, 'file-up'))), null, 'file-up')));
+          }, 'btn-primary', {}, 'file-up'))), null, 'file-up'))));
 
       el.append(h('div', { class: 'sep' }));
       const detailCache = {};

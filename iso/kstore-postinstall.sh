@@ -76,33 +76,49 @@ UNIT
   systemctl enable testad-provision.service
 fi
 
-# --- réseau : l'installateur configure ifupdown ; kstore gère le réseau par netplan (renderer networkd) comme avant
+# --- réseau : l'installateur configure ifupdown ; kstore gère le réseau par netplan (renderer networkd) comme avant.
+# NET : « dhcp » ou « adresse/préfixe,passerelle,dns [dns…] » ; NET_IFACE (carte choisie, sinon toutes les en*) et
+# NET_VLAN (VLAN de management) sont écrits par l'assistant de l'ISO (iso/setup/late.sh).
 install -d -m 0755 /etc/netplan
+IFACE="$(cat "$D/NET_IFACE" 2>/dev/null || true)"
+VLAN="$(cat "$D/NET_VLAN" 2>/dev/null || true)"
+if [ -n "$IFACE" ]; then CARTE="    $IFACE:"; else CARTE="    prem:
+      match: {name: \"en*\"}"; fi
 if [ "$NET" = dhcp ]; then
-  cat > /etc/netplan/01-installation.yaml <<'NP'
-# Réseau posé à l'installation (DHCP) ; remplacé par 90-kstore.yaml au premier essai réseau de l'interface.
-network:
-  version: 2
-  renderer: networkd
-  ethernets:
-    tous:
-      match: {name: "en*"}
-      dhcp4: true
-      optional: true
-NP
+  ADR_YAML="dhcp4: true"
 else
   IFS=, read -r ADR GW DNS <<< "$NET"
+  DNS_LISTE="$(printf '%s' "$DNS" | tr -s ' ' '\n' | paste -sd, - | sed 's/,/, /g')"
+  ADR_YAML="addresses: [$ADR]
+      routes: [{to: default, via: $GW}]
+      nameservers: {addresses: [$DNS_LISTE]}"
+fi
+if [ -z "$VLAN" ]; then
   cat > /etc/netplan/01-installation.yaml <<NP
 # Réseau posé à l'installation ; remplacé par 90-kstore.yaml au premier essai réseau de l'interface.
 network:
   version: 2
   renderer: networkd
   ethernets:
-    prem:
-      match: {name: "en*"}
-      addresses: [$ADR]
-      routes: [{to: default, via: $GW}]
-      nameservers: {addresses: [$DNS]}
+$CARTE
+      $ADR_YAML
+      optional: true
+NP
+else
+  # VLAN : la carte (nommée, obligatoire pour le lien du VLAN) sans adresse, l'adresse sur <carte>.<vlan>
+  [ -n "$IFACE" ] || IFACE="$(ls /sys/class/net | grep -E '^en' | head -1)"
+  cat > /etc/netplan/01-installation.yaml <<NP
+# Réseau posé à l'installation (VLAN $VLAN) ; remplacé par 90-kstore.yaml au premier essai réseau de l'interface.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    $IFACE: {}
+  vlans:
+    $IFACE.$VLAN:
+      id: $VLAN
+      link: $IFACE
+      $ADR_YAML
 NP
 fi
 chmod 0600 /etc/netplan/01-installation.yaml
@@ -110,4 +126,30 @@ printf '# Réseau géré par netplan (/etc/netplan), voir kstore.\nauto lo\nifac
 apt-get purge -y ifupdown isc-dhcp-client dhcpcd-base 2>/dev/null || apt-get purge -y ifupdown || true
 systemctl enable systemd-networkd.service
 if [ "$PROFIL" = kstore ]; then systemctl enable systemd-resolved.service; fi
+# --- fichier de configuration de l'installation (assistant de l'ISO) : lu et appliqué par kstore-ctl firstboot
+if [ "$PROFIL" = kstore ] && [ -f "$D/install-config.yaml" ]; then
+  [ -d /etc/kstore ] || install -d -m 0750 /etc/kstore
+  install -m 0600 -o root -g root "$D/install-config.yaml" /etc/kstore/install-config.yaml
+  [ -f "$D/install-config.pass" ] && install -m 0600 -o root -g root "$D/install-config.pass" /etc/kstore/install-config.pass
+fi
+rm -f "$D/install-config.yaml" "$D/install-config.pass" "$D/kstore-config.yaml" "$D/kstore-config.pass"
+
+# --- miroir RAID 1 du disque système : partition EFI du second disque = copie de la première (le chemin amovible
+# EFI/BOOT/BOOTX64.EFI y est : le micrologiciel démarre sur le second disque si le premier manque) ; en BIOS, GRUB
+# est aussi installé sur le second disque
+if [ -s "$D/MIROIR" ]; then
+  M="$(cat "$D/MIROIR")"
+  if [ -d /sys/firmware/efi ]; then
+    case "$M" in *[0-9]) P="${M}p1" ;; *) P="${M}1" ;; esac
+    install -d /boot/efi2
+    mount "$P" /boot/efi2
+    cp -a /boot/efi/. /boot/efi2/
+    umount /boot/efi2
+    U="$(blkid -s UUID -o value "$P")"
+    echo "UUID=$U /boot/efi2 vfat umask=0077,nofail 0 1" >> /etc/fstab
+    efibootmgr -c -d "$M" -p 1 -L "kstore (miroir)" -l '\EFI\debian\shimx64.efi' || true
+  else
+    grub-install "$M"
+  fi
+fi
 apt-get clean

@@ -21,9 +21,11 @@ import traceback
 from pydantic import ValidationError
 
 from ..schema import DesiredState
-from . import block, engine, ha, identity, network, shares, storage, support, system
+from . import (agregat, alertes, block, engine, ha, identity, maintenance, metrics, network, repl, s3, shares,
+               storage, support, system)
 from .plan import PlanError
 from .sysrun import CmdError, set_logger
+from .. import usbsys
 
 SOCK = '/run/kstore/agent.sock'
 MAX_REQ = 8 << 20
@@ -83,9 +85,26 @@ def _config_files(_):
             files[p] = t
     files['net conf list'] = shares.registry_dump()
     for f in sorted(os.listdir(storage.UNIT_DIR)):
-        if f.endswith(('.mount', '.timer')) and ('srv-kstore' in f or f.startswith(storage.TIMER_PREFIX)):
+        if f.endswith(('.mount', '.timer')) and ('srv-kstore' in f or f.startswith((storage.TIMER_PREFIX,
+                                                                                     storage.JOB_PREFIX))):
             files[f'{storage.UNIT_DIR}/{f}'] = read(f'{storage.UNIT_DIR}/{f}') or ''
     return files
+
+
+def _alertes_cfg(a: dict):
+    """Réglages enregistrés, ou réglages du formulaire (essai avant d'appliquer), revalidés ici."""
+    from ..schema import Alertes
+    if a.get('config') is not None:
+        return Alertes.model_validate(a['config'])
+    return engine.applied().alerts
+
+
+def _alerte_signal(a: dict):
+    cle = _str(a, 'key', 101)
+    if a.get('active', True):
+        return alertes.signaler(cle, a.get('title') or cle, str(a.get('detail') or ''), str(a.get('level') or 'danger'),
+                                bool(a.get('event')))
+    return {'removed': alertes.lever(cle)}
 
 
 OPS = {
@@ -104,6 +123,7 @@ OPS = {
     'ad.status': (False, lambda a: identity.ad_status()),
     'ad.checks': (False, lambda a: identity.ad_checks(_str(a, 'realm', 200).lower())),
     'net.observe': (False, lambda a: network.observe()),
+    'net.current': (False, lambda a: network.config_courante()),
     'services': (False, lambda a: system.services_observe()),
     'updates.list': (False, lambda a: system.updates_list()),
     'updates.changelog': (False, lambda a: system.updates_changelog(_str(a, 'package', 100))),
@@ -117,7 +137,18 @@ OPS = {
     'ha.status': (False, lambda a: ha.status()),
     'ha.export': (False, lambda a: ha.export_state()),
     'ha.jeton': (False, lambda a: ha.jeton_actuel()),
+    'ha.drbd': (False, lambda a: ha.drbd_info()),
+    's3.status': (False, lambda a: s3.observe()),
+    'repl.status': (False, lambda a: repl.status(engine.applied())),
+    'repl.versions': (False, lambda a: repl.versions(engine.applied(), _str(a, 'job', 31))),
+    'repl.cible_test': (False, lambda a: repl.cible_test(_str(a, 'nom', 31))),
+    'ha.gi': (False, lambda a: ha.gi()),
     'hw.status': (False, lambda a: system.materiel_status()),
+    'storage.health': (False, lambda a: maintenance.health()),
+    'storage.maintenance': (False, lambda a: maintenance.maintenance_status()),
+    'storage.jobs': (False, lambda a: maintenance.jobs_status()),
+    'storage.user_quotas': (False, lambda a: storage.user_quota_usage(engine.applied())),
+    'usb.status': (False, lambda a: usbsys.etat()),
     # écriture
     'apply': (True, lambda a: engine.apply(_desired(a), _str(a, 'hash', 64), a.get('confirm') or [], _secrets(a),
                                            a.get('_actor', '?'))),
@@ -127,6 +158,14 @@ OPS = {
     'snapshot.delete': (True, lambda a: storage.snapshot_delete(_str(a, 'id', 200))),
     'snapshot.rollback': (True, lambda a: storage.snapshot_rollback(engine.applied(), _str(a, 'id', 200))),
     'snapshot.run': (True, lambda a: engine.snapshot_run(_str(a, 'policy', 31))),
+    'storage.replace': (True, lambda a: maintenance.replace(_kind(a), _str(a, 'name', 31), _str(a, 'old', 220),
+                                                           _str(a, 'new', 220), a['_actor'])),
+    'storage.expand': (True, lambda a: maintenance.expand(_kind(a), _str(a, 'name', 31), a.get('pairs') or [],
+                                                         a['_actor'], _str(a, 'extend_volume', 31, False))),
+    'storage.cancel': (True, lambda a: maintenance.cancel(_str(a, 'id', 32), a['_actor'])),
+    'storage.ack': (True, lambda a: maintenance.acquitter(_str(a, 'id', 32), a['_actor'])),
+    'job.run': (True, lambda a: maintenance.job_run(_str(a, 'name', 31), a['_actor'])),
+    'recycle.purge': (True, lambda a: engine.recycle_purge()),
     'secret.set': (True, lambda a: block.secret_set(_secret_ref(a), _str(a, 'value', 256))),
     'secrets.import': (True, _secrets_import),
     'user.password': (True, lambda a: identity.set_smb_password(_str(a, 'name', 32), _str(a, 'password', 256))),
@@ -137,12 +176,15 @@ OPS = {
     'net.try': (True, lambda a: network.try_(a.get('config'), int(a.get('timeout', 120)), a.get('_actor', '?'))),
     'net.confirm': (True, lambda a: network.confirm()),
     'net.rollback': (True, lambda a: network.rollback('annulé par l\'utilisateur')),
+    'net.direct': (True, lambda a: network.direct(a.get('config'), a.get('_actor', '?'))),
     'service.action': (True, lambda a: system.service_action(_str(a, 'unit', 80), _str(a, 'action', 10))),
     'updates.refresh': (True, lambda a: system.updates_refresh()),
     'updates.upgrade': (True, lambda a: system.updates_upgrade(a.get('packages') or None)),
     'updates.hold': (True, lambda a: system.updates_hold(_str(a, 'package', 100), bool(a.get('hold')))),
     'hw.set': (True, lambda a: system.materiel_set(a.get('reglages') or {})),
     'reboot': (True, lambda a: system.reboot()),
+    'usb.save': (True, lambda a: {'enregistrement': usbsys.demander_enregistrement()} if usbsys.actif() else {}),
+    'usb.basculer': (True, lambda a: usbsys.basculer(_str(a, 'slot', 1))),
     'poweroff': (True, lambda a: system.poweroff()),
     'ssh.set': (True, lambda a: system.ssh_access_set(a.get('keys') or [], _str(a, 'password', 128, False),
                                                       bool(a.get('enabled')))),
@@ -164,11 +206,71 @@ OPS = {
     'ha.resolve': (True, lambda a: ha.resolve_split(a['_actor'], _res(a))),
     'ha.reconnect': (True, lambda a: ha.reconnect(_res(a), bool(a.get('discard')), a['_actor'])),
     'ha.seen_active': (True, lambda a: ha.seen_active()),
+    'ha.drbd_set': (True, lambda a: ha.drbd_set(a.get('reglages') or {}, a['_actor'])),
+    's3.key_new': (True, lambda a: s3.key_new()),
+    'repl.pubkey': (True, lambda a: repl.pubkey()),
+    'repl.jeton': (True, lambda a: repl.jeton(engine.applied())),
+    'repl.accepter': (True, lambda a: repl.accepter(_str(a, 'secret', 64), _str(a, 'source', 63), _str(a, 'key', 200),
+                                                    _str(a, 'ip', 64))),
+    'repl.source_retirer': (True, lambda a: repl.source_retirer(_str(a, 'nom', 63))),
+    'repl.cible_ajout': (True, lambda a: repl.cible_ajout(_str(a, 'nom', 31), _str(a, 'host', 253), a.get('port'),
+                                                          _str(a, 'host_key', 200), _str(a, 'remote', 63))),
+    'repl.cible_retirer': (True, lambda a: repl.cible_retirer(_str(a, 'nom', 31), engine.applied())),
+    'repl.lancer': (True, lambda a: repl.lancer(engine.applied(), _str(a, 'job', 31))),
+    'repl.restaurer': (True, lambda a: repl.restaurer_demarrer(engine.applied(), _str(a, 'job', 31),
+                                                               _str(a, 'version', 80), _str(a, 'mode', 10))),
+    'repl.snap': (True, lambda a: storage.snapshot_create(engine.applied(), _str(a, 'volume', 31),
+                                                          'krepl-' + _str(a, 'job', 31))),
+    'repl.snap_del': (True, lambda a: _repl_snap_del(_str(a, 'id', 200))),
+    # maintenance coupée (2026-12-24) : réplication et lien HA coupés proprement, arrêt du cluster
+    'ha.coupure': (True, lambda a: ha.coupure(None if a.get('repl') is None else bool(a['repl']),
+                                              None if a.get('lien') is None else bool(a['lien']), a['_actor'])),
+    'ha.pair_coupe': (True, lambda a: ha.pair_coupe(_str(a, 'node', 31), bool(a.get('on')), a['_actor'])),
+    'ha.arret_cluster': (True, lambda a: ha.arret_cluster(a['_actor'])),
+    'ha.reprise_arret': (True, lambda a: ha.reprise_arret(a['_actor'])),
     'ha.announce': (False, lambda a: ha.announce()),
+    'ha.attach': (True, lambda a: ha.attacher(a['_actor'])),
+    # agrégation de capacité (kstore/agent/agregat.py)
+    'agg.status': (False, lambda a: agregat.status()),
+    'agg.prepare': (True, lambda a: agregat.preparer(a['_actor'])),
+    'agg.member_add': (True, lambda a: agregat.membre_ajouter(_str(a, 'jeton', 4000), _str(a, 'usage', 10),
+                                                              a['_actor'])),
+    'agg.member_remove': (True, lambda a: agregat.membre_retirer(_str(a, 'name', 31), a['_actor'])),
+    'agg.member_token': (False, lambda a: agregat.jeton_membre(_str(a, 'iqn', 223), _str(a, 'address', 45, False))),
     'support.bundle': (False, lambda a: support.bundle(bool(a.get('pair')), bool(a.get('inline')))),
     'syslog.status': (False, lambda a: system.syslog_observe()),
     'syslog.test': (False, lambda a: system.syslog_test(a['_actor'])),
+    # alertes par e-mail (kstore/agent/alertes.py) et métriques Prometheus (kstore/agent/metrics.py)
+    'alerts.status': (False, lambda a: alertes.statut()),
+    'alerts.cycle': (False, lambda a: alertes.cycle()),
+    'alerts.test': (False, lambda a: alertes.test(_alertes_cfg(a), _str(a, 'to', 254, False))),
+    'alerts.report': (False, lambda a: alertes.rapport(engine.applied())),
+    'alerts.report_timer': (False, lambda a: alertes.rapport_programme()),
+    'alerts.secret': (True, lambda a: alertes.secret_clear(_str(a, 'name', 40)) if a.get('clear')
+                      else alertes.secret_set(_str(a, 'name', 40), _str(a, 'value', 16384))),
+    'alerts.signal': (True, _alerte_signal),
+    'alerts.oauth_device_start': (False, lambda a: alertes.oauth_device_start(engine.applied().alerts)),
+    'alerts.oauth_device_poll': (True, lambda a: alertes.oauth_device_poll(engine.applied().alerts)),
+    'alerts.oauth_code_start': (False, lambda a: alertes.oauth_code_start(engine.applied().alerts,
+                                                                          _str(a, 'redirect_uri', 300), a['_actor'])),
+    'alerts.oauth_code_finish': (True, lambda a: alertes.oauth_code_finish(engine.applied().alerts, _str(a, 'state', 100),
+                                                                           _str(a, 'code', 4096))),
+    'metrics': (False, lambda a: metrics.texte()),
 }
+
+def _kind(a: dict) -> str:
+    k = a.get('kind')
+    if k not in ('md', 'zfs'):
+        raise PlanError('type : md ou zfs')
+    return k
+def _repl_snap_del(sid: str):
+    """Suppression d'un snapshot de réplication seulement (étiquette kstore-policy:krepl-…)."""
+    s = next((x for x in storage.observe()['snapshots'] if x['id'] == sid), None)
+    if not s or not (s.get('policy') or '').startswith('krepl-'):
+        raise PlanError('snapshot de réplication inconnu')
+    storage.snapshot_delete(sid)
+    return {'ok': True}
+
 
 def _res(a: dict) -> str | None:
     r = a.get('res')

@@ -15,8 +15,18 @@ rsync -a --chmod=D0755,F0644 --exclude '__pycache__' --exclude '*.pyc' "$RACINE/
 printf '#!/bin/sh\nexec /usr/bin/python3 -m kstore.cli "$@"\n' > "$P/usr/sbin/kstore-ctl"
 printf '#!/bin/sh\nexec /usr/bin/python3 -m kstore.agent.server "$@"\n' > "$P/usr/sbin/kstore-agent"
 chmod 0755 "$P/usr/sbin/"*
-for u in kstore-agent kstore-api kstore-firstboot kstore-nvmet kstore-firewall kstore-sshkeys kstore-ha kstore-drbd-arret kstore-witness kstore-hw; do install -m 0644 "$ICI/systemd/$u.service" "$P/lib/systemd/system/"; done
+for u in kstore-agent kstore-api kstore-firstboot kstore-nvmet kstore-firewall kstore-sshkeys kstore-ha kstore-drbd-arret kstore-witness kstore-hw kstore-vdo kstore-recycle kstore-s3 kstore-repl-sshd kstore-usb-persist kstore-usb-bootok kstore-usb-garde; do install -m 0644 "$ICI/systemd/$u.service" "$P/lib/systemd/system/"; done
+install -m 0644 "$ICI/systemd/kstore-recycle.timer" "$P/lib/systemd/system/"
+# réplication : commande forcée des sources (root par une règle sudo limitée à elle seule)
+install -d "$P/usr/libexec/kstore" "$P/etc/sudoers.d"
+printf '#!/bin/sh\nexec /usr/bin/python3 -I -m kstore.replserve "$@"\n' > "$P/usr/libexec/kstore/repl-serve"
+chmod 0755 "$P/usr/libexec/kstore/repl-serve"
+install -m 0440 "$ICI/debian/files/sudoers-kstore-repl" "$P/etc/sudoers.d/kstore-repl"
 install -m 0644 "$ICI/systemd/kstore-ha-actif.target" "$P/lib/systemd/system/"
+# kstore sur clé USB : fichiers posés dans l'image par « kstore-ctl usb-integrer » (packaging/build-usb.sh, et à
+# chaque nouvelle image A/B) ; inertes sur une installation classique (unités conditionnées par boot=kstore)
+install -d "$P/usr/lib/kstore/usb"
+for f in initramfs-kstore initramfs-hook journald-kstore-usb.conf emergency-kstore-usb.conf; do install -m 0644 "$ICI/usb/$f" "$P/usr/lib/kstore/usb/"; done
 install -m 0644 "$ICI/systemd/rtslib-fb-targetctl-kstore.conf" "$P/etc/systemd/system/rtslib-fb-targetctl.service.d/kstore.conf"
 install -m 0644 "$ICI/debian/files/20kstore-pas-de-maj-auto" "$P/etc/apt/apt.conf.d/20kstore-pas-de-maj-auto"
 install -m 0755 "$ICI/debian/files/zz-kstore-reboot-required" "$P/etc/kernel/postinst.d/zz-kstore-reboot-required"
@@ -28,7 +38,7 @@ install -m 0644 "$ICI/debian/copyright" "$P/usr/share/doc/kstore/copyright"   # 
 sed "s/@VERSION@/$VER/" "$ICI/debian/control.in" > "$P/DEBIAN/control"
 for s in postinst prerm postrm; do install -m 0755 "$ICI/debian/$s" "$P/DEBIAN/$s"; done
 printf '%s\n' /etc/systemd/system/rtslib-fb-targetctl.service.d/kstore.conf /etc/apt/apt.conf.d/20kstore-pas-de-maj-auto \
-  /etc/kernel/postinst.d/zz-kstore-reboot-required > "$P/DEBIAN/conffiles"
+  /etc/kernel/postinst.d/zz-kstore-reboot-required /etc/sudoers.d/kstore-repl > "$P/DEBIAN/conffiles"
 find "$P" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 mkdir -p "$OUT"
 dpkg-deb --root-owner-group -Zxz --build "$P" "$OUT/kstore_${VER}_all.deb" >/dev/null

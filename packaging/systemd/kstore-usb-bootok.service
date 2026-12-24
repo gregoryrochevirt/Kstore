@@ -1,0 +1,17 @@
+[Unit]
+Description=kstore sur clé USB : validation du démarrage (image A/B) ou retour à l'image précédente
+ConditionKernelCommandLine=boot=kstore
+# lancé tôt et sans ordre par rapport aux services : il surveille lui-même l'état sain (API + moteur) pendant
+# 10 min au plus, même si un service reste bloqué au démarrage
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/kstore-ctl usb-bootok
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=sysinit.target

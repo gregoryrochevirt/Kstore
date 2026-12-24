@@ -42,3 +42,22 @@
 .login-lang { position: absolute; top: 0; right: 0; }
 .login-lang-head { margin-left: auto; }
 .login-lang select, .login-lang-head select { width: auto; min-width: 0; height: 28px; padding: 2px 24px 2px 8px; font-size: 12px; }
+/* page HA : étapes de la maintenance (entrée / sortie, arrêt du cluster), sous les schémas (2026-12-24) */
+.ha-schema .ha-etapes { margin-top: 16px; padding: 12px 16px; background: #1b2730; border: 1px solid #33434f;
+  border-left: 3px solid var(--warn); border-radius: 2px; color: var(--corps); font-size: 14px; }
+.ha-schema .ha-etapes.ok { border-left-color: var(--ok); }
+.ha-schema .ha-etapes.ko { border-left-color: var(--ko); }
+.ha-schema .ha-etapes b { display: block; color: var(--titre); font-weight: 600; margin-bottom: 6px; }
+.ha-schema .ha-etapes ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.ha-schema .ha-etapes li { display: grid; grid-template-columns: 14px minmax(220px, max-content) minmax(120px, max-content) 1fr;
+  gap: 10px; align-items: baseline; }
+.ha-schema .ha-etapes li > span[class^="pt-"] { width: 8px; height: 8px; border-radius: 50%; align-self: center; }
+.ha-schema .ha-etapes .pt-ok { background: var(--ok); }
+.ha-schema .ha-etapes .pt-warn { background: var(--warn); }
+.ha-schema .ha-etapes .pt-ko { background: var(--ko); }
+.ha-schema .ha-etapes .pt-off { background: var(--off); }
+.ha-schema .ha-etapes .et-lib { color: var(--titre); }
+.ha-schema .ha-etapes .et-warn .et-etat { color: var(--warn); }
+.ha-schema .ha-etapes .et-ok .et-etat { color: var(--ok); }
+.ha-schema .ha-etapes .et-ko .et-etat, .ha-schema .ha-etapes .et-ko .et-detail { color: var(--ko); }
+.ha-schema .ha-etapes .et-detail { color: var(--sous); font-size: 13px; overflow-wrap: anywhere; }

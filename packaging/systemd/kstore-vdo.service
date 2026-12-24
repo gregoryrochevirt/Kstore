@@ -1,0 +1,15 @@
+# kstore : activation des volumes VDO au démarrage (lot A, 1.7.0).
+# L'initramfs Debian active les groupes LVM sans le module dm-vdo : les volumes VDO restent inactifs, et l'activation
+# par événement de la racine réelle ne repasse pas sur un groupe déjà vu (vérifié le 2026-12-23 sur Debian 13).
+# Tirée par les unités .mount des volumes VDO (Requires=), pas activée seule.
+[Unit]
+Description=kstore : activation des volumes VDO
+DefaultDependencies=no
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service lvm2-monitor.service
+Before=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/lvm lvchange -ay --select "segtype=vdo && lv_tags=kstore"

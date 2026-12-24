@@ -1,0 +1,14 @@
+[Unit]
+Description=kstore sur clé USB : garde du démarrage d'essai (redémarrage sur l'image validée après 15 min sans validation)
+# indépendant du code Python de kstore : protège aussi d'une image dont kstore-ctl ne démarre pas du tout
+ConditionKernelCommandLine=kstore.essai=1
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'sleep 900; [ -e /run/kstore-usb/confirme ] || { echo "kstore : démarrage d essai non validé en 15 min, redémarrage sur l image validée" > /dev/console; systemctl reboot --force; }'
+
+[Install]
+WantedBy=sysinit.target

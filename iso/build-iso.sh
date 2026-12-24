@@ -4,6 +4,17 @@
 #
 # Usage : iso/build-iso.sh --profile kstore|testad --out <iso> [--deb <kstore.deb>] [--ssh-key <fichier.pub>]
 #                          [--password-hash <hash sha512>] [--hostname <nom>] [--net ip/cidr,passerelle,dns]
+#                          [--auto] [--config <kstore-config.yaml> [--config-pass <fichier>]] [--kstore-config <binaire>]
+#
+# Profil « kstore » : deux entrées de démarrage.
+# - « Installer kstore (assistant) », par défaut : assistant interactif (iso/setup/) — langue, clavier, fuseau,
+#   disque système (miroir RAID 1 sur 2 disques en option), réseau de management (DHCP / IP fixe / VLAN), nom d'hôte,
+#   mot de passe admin, fichier de configuration facultatif (CD : --config, ou clé USB / CD de volume KSTORE-CFG),
+#   récapitulatif. Un fichier complet (nom d'hôte, réseau, compte admin) installe sans aucune question.
+# - « Installer kstore (automatique) » : le profil automatique d'origine (valeurs de --hostname/--net/--password-hash,
+#   aucune question) ; entrée par défaut avec --auto (construction de l'OVA, tests).
+# Le binaire statique kstore-config (tools/kstore-config, cible musl) est embarqué dans /kstore/ : il lit et valide le
+# fichier de configuration dans l'installateur (mêmes règles que kstore) et calcule le hash du mot de passe admin.
 #
 # - Profil « kstore » : Debian 13 + le paquet kstore et ses dépendances, tirées de deb.debian.org (main + contrib)
 #   pendant l'installation, ZFS compris (zfs-dkms compilé pour le noyau installé). Disque OS = le plus petit disque
@@ -24,7 +35,7 @@ ISO_NOM="debian-${DEBIAN_VER}-amd64-netinst.iso"
 URLS="https://cdimage.debian.org/debian-cd/${DEBIAN_VER}/amd64/iso-cd https://cdimage.debian.org/cdimage/archive/${DEBIAN_VER}/amd64/iso-cd"
 CACHE="${KSTORE_BUILD_DIR:-$RACINE/build}/iso"
 
-PROFIL="" ; RESEAU="" ; SORTIE="" ; DEB="" ; CLE="" ; HASH="" ; NOM=""
+PROFIL="" ; RESEAU="" ; SORTIE="" ; DEB="" ; CLE="" ; HASH="" ; NOM="" ; AUTO=0 ; CONFIG="" ; CONFIG_PASS="" ; KCBIN=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) PROFIL="$2"; shift 2 ;;
@@ -34,6 +45,10 @@ while [ $# -gt 0 ]; do
     --password-hash) HASH="$2"; shift 2 ;;
     --hostname) NOM="$2"; shift 2 ;;
     --net) RESEAU="$2"; shift 2 ;;   # « ip/cidr,passerelle,dns » (sinon DHCP)
+    --auto) AUTO=1; shift ;;
+    --config) CONFIG="$2"; shift 2 ;;
+    --config-pass) CONFIG_PASS="$2"; shift 2 ;;
+    --kstore-config) KCBIN="$2"; shift 2 ;;
     *) echo "option inconnue : $1" >&2; exit 2 ;;
   esac
 done
@@ -42,6 +57,18 @@ case "$PROFIL" in kstore|testad) ;; *) echo "--profile kstore|testad requis" >&2
 [ -z "$NOM" ] && NOM=$([ "$PROFIL" = kstore ] && echo kstore || echo testad)
 [[ "$NOM" =~ ^[a-z][a-z0-9-]{0,14}$ ]] || { echo "hostname invalide (minuscules, 15 car. max)" >&2; exit 2; }
 command -v xorriso >/dev/null || { echo "xorriso absent" >&2; exit 1; }
+[ "$PROFIL" = testad ] && AUTO=1
+if [ "$PROFIL" = kstore ]; then
+  if [ -z "$KCBIN" ]; then
+    V="$(sed -n 's/^version = "\(.*\)"/\1/p' "$RACINE/tools/kstore-config/Cargo.toml" | head -1)"
+    for c in "$RACINE/dist/kstore-config-$V-linux-amd64" "$RACINE/tools/kstore-config/target/x86_64-unknown-linux-musl/release/kstore-config"; do
+      [ -x "$c" ] && { KCBIN="$c"; break; }
+    done
+  fi
+  [ -x "$KCBIN" ] || { echo "binaire kstore-config (musl) introuvable : tools/kstore-config/build.sh, ou --kstore-config" >&2; exit 1; }
+  file -b "$KCBIN" 2>/dev/null | grep -q 'statically linked\|static-pie' || { echo "$KCBIN : binaire statique attendu (cible musl)" >&2; exit 1; }
+  if [ -n "$CONFIG" ]; then "$KCBIN" validate "$CONFIG" || { echo "fichier de configuration refusé : $CONFIG" >&2; exit 1; }; fi
+fi
 
 mkdir -p "$CACHE"
 SUMS="" ; BASE=""
@@ -97,37 +124,72 @@ if [ -n "$DEB" ]; then
   cp "$DEB" "$TRAVAIL/kstore/"
 fi
 cp "$ICI/kstore-postinstall.sh" "$TRAVAIL/kstore/postinstall.sh"
+if [ "$PROFIL" = kstore ]; then
+  # assistant : scripts, questions FR/EN, binaire kstore-config, fichier de configuration facultatif ; setup.cfg =
+  # preseed.cfg sans les réponses que pose l'assistant (langue, clavier, fuseau, réseau, nom, mot de passe, disque)
+  mkdir -p "$TRAVAIL/kstore/setup"
+  install -m 0755 "$ICI/setup/phase1.sh" "$ICI/setup/phase2.sh" "$ICI/setup/late.sh" "$TRAVAIL/kstore/setup/"
+  python3 "$ICI/setup/textes.py" "$TRAVAIL/kstore/setup/kstore-setup.templates"
+  install -m 0755 "$KCBIN" "$TRAVAIL/kstore/kstore-config"
+  [ -n "$CONFIG" ] && install -m 0644 "$CONFIG" "$TRAVAIL/kstore/kstore-config.yaml"
+  [ -n "$CONFIG_PASS" ] && install -m 0644 "$CONFIG_PASS" "$TRAVAIL/kstore/kstore-config.pass"
+  python3 - "$TRAVAIL/preseed.cfg" "$TRAVAIL/setup.cfg" <<'PY'
+import re, sys
+src, dst = sys.argv[1:3]
+t = open(src, encoding='utf-8').read()
+# lignes logiques (continuations « \ » jointes) : les réponses posées par l'assistant sont retirées
+lignes = re.split(r'(?<!\\)\n', t)
+retire = ('d-i debian-installer/locale', 'd-i keyboard-configuration/xkb-keymap', 'd-i time/zone', 'd-i netcfg/',
+          'd-i passwd/user-password-crypted', 'd-i partman/early_command', 'd-i preseed/late_command')
+garde = [l for l in lignes if not l.startswith(retire)]
+garde.insert(1, '# Assistant d\'installation kstore (iso/setup/) : généré par build-iso.sh depuis preseed.cfg.')
+garde += [
+    'd-i preseed/early_command string sh /cdrom/kstore/setup/phase1.sh',
+    'd-i partman/early_command string sh /cdrom/kstore/setup/phase2.sh',
+    'd-i preseed/late_command string \\\n  mkdir -p /target/var/cache/kstore-install; cp -a /cdrom/kstore/. /target/var/cache/kstore-install/; \\\n'
+    '  rm -rf /target/var/cache/kstore-install/setup /target/var/cache/kstore-install/kstore-config; \\\n'
+    '  sh /cdrom/kstore/setup/late.sh avant && in-target /bin/bash /var/cache/kstore-install/postinstall.sh && \\\n'
+    '  sh /cdrom/kstore/setup/late.sh apres',
+    '']
+open(dst, 'w', encoding='utf-8').write('\n'.join(garde))
+PY
+fi
 printf '%s\n' "$PROFIL" > "$TRAVAIL/kstore/PROFILE"
 
-# Démarrage : entrée automatique en tête, en EFI (GRUB) comme en BIOS (isolinux)
+# Démarrage, en EFI (GRUB) comme en BIOS (isolinux) : assistant en tête (profil kstore), puis automatique ; --auto
+# (et le profil testad) met l'entrée automatique par défaut
 ARGS="auto=true priority=critical preseed/file=/cdrom/preseed.cfg locale=fr_FR.UTF-8 keymap=fr hostname=${NOM} domain="
+ARGS_SETUP="auto=true priority=critical preseed/file=/cdrom/setup.cfg"
 xorriso -osirrox on -indev "$CACHE/$ISO_NOM" -extract /boot/grub/grub.cfg "$TRAVAIL/grub.cfg" >/dev/null 2>&1
 chmod u+w "$TRAVAIL/grub.cfg"
-python3 - "$TRAVAIL/grub.cfg" "$PROFIL" "$ARGS" <<'PY'
+python3 - "$TRAVAIL/grub.cfg" "$PROFIL" "$ARGS" "$ARGS_SETUP" "$AUTO" "$TRAVAIL/isolinux.cfg" <<'PY'
 import sys
-p, profil, args = sys.argv[1:4]
+p, profil, args, args_setup, auto, isolinux = sys.argv[1:7]
 t = open(p).read()
-entree = ('set default=0\nset timeout=3\n'
-          'menuentry "Installer kstore (%s, automatique, Debian 13)" {\n    set background_color=black\n'
-          '    linux    /install.amd/vmlinuz %s --- quiet\n'
-          '    initrd   /install.amd/initrd.gz\n}\n') % (profil, args)
+entrees = []
+if profil == 'kstore':
+    entrees.append(('Installer kstore (assistant, Debian 13)', 'setup', args_setup))
+entrees.append(('Installer kstore (%s, automatique, Debian 13)' % profil, 'kstore', args))
+if auto == '1':
+    entrees.sort(key=lambda e: e[1] != 'kstore')
+g = 'set default=0\nset timeout=5\n'
+for titre, _, a in entrees:
+    g += ('menuentry "%s" {\n    set background_color=black\n    linux    /install.amd/vmlinuz %s --- quiet\n'
+          '    initrd   /install.amd/initrd.gz\n}\n') % (titre, a)
 i = t.index('menuentry ')
-t = t[:i] + entree + t[i:]
-open(p, 'w').write(t)
+open(p, 'w').write(t[:i] + g + t[i:])
+iso = '# kstore : installation (profil %s)\ndefault %s\nprompt 1\ntimeout 50\n' % (profil, entrees[0][1])
+for titre, lab, a in entrees:
+    iso += 'label %s\n  say %s : %s\n  kernel /install.amd/vmlinuz\n  append initrd=/install.amd/initrd.gz %s --- quiet\n' % (lab, lab, titre, a)
+open(isolinux, 'w').write(iso)
 PY
-cat > "$TRAVAIL/isolinux.cfg" <<ISO
-# kstore : installation automatique (profil ${PROFIL})
-default kstore
-prompt 0
-timeout 0
-label kstore
-  kernel /install.amd/vmlinuz
-  append initrd=/install.amd/initrd.gz ${ARGS} --- quiet
-ISO
 
 rm -f "$SORTIE"
+EXTRA=()
+[ -f "$TRAVAIL/setup.cfg" ] && EXTRA=(-map "$TRAVAIL/setup.cfg" /setup.cfg)
 xorriso -indev "$CACHE/$ISO_NOM" -outdev "$SORTIE" \
   -map "$TRAVAIL/preseed.cfg" /preseed.cfg \
+  "${EXTRA[@]}" \
   -map "$TRAVAIL/kstore" /kstore \
   -map "$TRAVAIL/grub.cfg" /boot/grub/grub.cfg \
   -map "$TRAVAIL/isolinux.cfg" /isolinux/isolinux.cfg \

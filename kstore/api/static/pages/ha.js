@@ -515,6 +515,9 @@
       st: sansPrefixe(a.st_ip), stIf: a.iface, rep: a.local_ip, repIf: a.rep_iface, disk: dr.disk, since: a.since, liens: a.liens, roles: a.roles || {} };
     const lui = { nom: a.peer, role: p.role, maint: p.maint, vivant: !!d.peer_alive, mgmt: a.peer_mgmt, mgmtIf: p.mgmt_iface,
       st: sansPrefixe(p.st_ip), stIf: p.iface, rep: a.peer_ip, repIf: p.rep_iface, disk: dr.peer_disk, since: p.since, liens: d.peer_alive ? p.liens : null, roles: p.roles || {} };
+    // maintenance coupée (2026-12-24) : réplication et lien HA coupés volontairement — le nœud n'est pas « injoignable »
+    const coupe = a.coupe_lien ? moi : (a.pairs_coupes || []).includes(a.peer) ? lui : null;
+    if (coupe) { coupe.maint = true; coupe.coupe = true; if (coupe === lui) { lui.vivant = true; lui.role = 'passive'; } else lui.vivant = true; }
     const actif = moi.role === 'active' ? moi : lui.role === 'active' ? lui : moi, autre = actif === moi ? lui : moi;
     // nœuds fixes sur les deux schémas : le premier par nom à gauche (« a »), l'autre à droite — une bascule ne les
     // déplace pas, seuls l'actif, les liens et les états changent (2026-12-20)
@@ -539,6 +542,7 @@
     // se croit encore « UpToDate » alors qu'il ne reçoit plus rien (2026-12-20)
     const cible = /SyncTarget|WFBitMapT|PausedSyncT/.test(dr.cs || '') ? moi : /SyncSource|WFBitMapS|PausedSyncS/.test(dr.cs || '') ? lui : null;
     const donnees = (n) => {
+      if (coupe) return n === coupe ? ['Copie figée pendant la maintenance', 'warn-t'] : ['Seule copie à jour', 'warn-t'];
       if (!n.vivant) return ['Injoignable', 'ko-t'];
       if (cible) return n === cible ? [K.t('Resynchronisation {p}', { p: dr.sync !== undefined ? dr.sync + ' %' : K.t('en cours') }), 'warn-t'] : ['Envoie les changements', ''];
       if (dr.cs === 'Connected') return n.disk === 'UpToDate' ? ['Copie à jour', ''] : [K.t('Copie {d}', { d: n.disk || K.t('inconnue') }), 'warn-t'];
@@ -548,10 +552,10 @@
       vip, 'vers-a': K.t('pointe vers {n}', { n: actif.nom }), 'vers-b': K.t('pointe vers {n}', { n: actif.nom }), 'c-nom-a': A.nom, 'c-nom-b': B.nom,
       'c-don-a': donnees(A)[0], 'c-don-b': donnees(B)[0],
       'c-depuis-a': heure(A.since), 'c-depuis-b': heure(B.since),
-      hb: !lui.vivant ? K.t('Plus de nouvelles de {n}', { n: lui.nom }) : etat === 'maint' ? 'Surveillance en pause : maintenance'
+      hb: coupe ? 'Lien HA coupé volontairement (maintenance)' : !lui.vivant ? K.t('Plus de nouvelles de {n}', { n: lui.nom }) : etat === 'maint' ? 'Surveillance en pause : maintenance'
         : hbEtat === 'partiel' ? K.t('Un seul chemin : {x}', { x: K.t(okR ? 'management coupé' : 'réplication coupée') })
           : K.t('Vus il y a {r} (réplication) · {m} (management)', { r: vu(seen.repl), m: vu(seen.mgmt) }),
-      cp1: dr.sync !== undefined ? (dr.finish ? K.t('Resynchronisation {p}, fin dans {f}', { p: dr.sync + ' %', f: dr.finish }) : K.t('Resynchronisation {p}', { p: dr.sync + ' %' }))
+      cp1: coupe ? 'Réplication coupée (maintenance)' : dr.sync !== undefined ? (dr.finish ? K.t('Resynchronisation {p}, fin dans {f}', { p: dr.sync + ' %', f: dr.finish }) : K.t('Resynchronisation {p}', { p: dr.sync + ' %' }))
         : dr.cs === 'Connected' ? K.t('Copie en temps réel ({cs})', { cs: dr.cs }) : K.t('Copie arrêtée ({cs})', { cs: dr.cs || K.t('DRBD arrêté') }),
       cp2: dr.oos_kib ? K.t('{n} à recopier', { n: K.bytes(dr.oos_kib * 1024) })
         : p.hash ? (p.hash === a.state_hash ? 'configuration identique' : 'configuration en cours de copie') : '',
@@ -567,8 +571,9 @@
     if (lui.vivant && etat !== 'maint' && hbEtat !== 'partiel') { t['hb-r'] = K.t('Vus il y a {r} (réplication)', { r: vu(seen.repl) }); t['hb-m'] = vu(seen.mgmt) + ' (management)'; }
     else { t['hb-r'] = t.hb; t['hb-m'] = ''; }
     t['st-adr'] = K.t('Adresse du stockage {l}', { l: vip }); t['st-vers'] = K.t('pointe vers {n}', { n: actif.nom });
-    if (hbEtat !== 'ok') { c.hb = 'et ko'; c['hb-r'] = 'et ko'; c['hb-m'] = 'et ko'; }
-    if (cpEtat === 'ko') { c.cp1 = 'et ko'; t['l-rep'] = 'réplication coupée'; c['l-rep'] = 'et ko'; }
+    if (hbEtat !== 'ok' && !coupe) { c.hb = 'et ko'; c['hb-r'] = 'et ko'; c['hb-m'] = 'et ko'; }
+    if (coupe) { c.hb = 'et'; c['hb-r'] = 'et'; c['hb-m'] = 'et'; t['hb-r'] = 'Lien HA coupé'; t['hb-m'] = 'volontairement'; }
+    if (cpEtat === 'ko') { c.cp1 = coupe ? 'et' : 'et ko'; t['l-rep'] = coupe ? 'réplication coupée volontairement' : 'réplication coupée'; c['l-rep'] = coupe ? 'et' : 'et ko'; }
     [['a', A], ['b', B]].forEach(([x, n]) => {
       const [rl, rc] = !n.vivant ? ['Injoignable', 'ko'] : n.maint ? ['Maintenance', 'warn'] : n.role === 'active' ? ['Actif', 'ok'] : ['Secours', 'on'];
       const porte = n === actif;
@@ -623,7 +628,10 @@
     if (cpEtat === 'ko' && !down.includes('rp')) down.push('rp');
     const v = (moi.stIf || '').includes('.') && moi.stIf.split('.')[0] === moi.mgmtIf ? 'vst'
       : (moi.mgmtIf || '').includes('.') && moi.mgmtIf.split('.')[0] === moi.stIf ? 'vmg' : 'port';
-    const expl = etat === 'panne'
+    const expl = coupe
+      ? ['warn', K.t('Maintenance de {n}', { n: coupe.nom }), K.t('{n} en maintenance — réplication et lien HA coupés volontairement. {a} sert l\'adresse {ip} seul et retient ce qui change ; à la sortie : lien HA d\'abord, resynchronisation ensuite, puis seulement remise en service de {n}.',
+        { n: coupe.nom, a: (coupe === moi ? lui : moi).nom, ip: vip })]
+      : etat === 'panne'
       ? ['ko', K.t('{n} injoignable', { n: lui.nom }), K.t('Plus de nouvelles de {n} ni par la réplication ni par le management.', { n: lui.nom }) + ' '
         + K.t(moi.role === 'active' ? '{m} sert l\'adresse {ip}.' : '{m} prend le relais après 10 s sans nouvelles.', { m: moi.nom, ip: vip })]
       : etat === 'maint'
@@ -639,8 +647,8 @@
     // icône « ouvrir l'interface » à côté du nom de chaque nœud (2026-12-20)
     live.h = {};
     [A, B].forEach((n) => { if (n.mgmt) live.h['c-nom-' + cote(n)] = live.h['s-nom-' + cote(n)] = 'https://' + n.mgmt + '/'; });
-    if (a.mode === 'aa') actifActif(st, live, { moi, lui, A, B, cote, etat, souci });
-    return K.haSchema(live);
+    if (a.mode === 'aa') actifActif(st, live, { moi, lui, A, B, cote, etat, souci, coupe });
+    return avecEtapes(K.haSchema(live), st);
   }
 
   /* Actif / actif avec témoin : deux adresses (A = ressource kha, B = khb), chacune vers le nœud qui sert ses données,
@@ -648,7 +656,7 @@
   const NOM_RES = { kha: 'A', khb: 'B' };
   function actifActif(st, live, o) {
     const a = st.agent, d = st.daemon || {}, p = d.peer || {}, R = a.ressources || {}, { moi, lui, A, B, cote } = o, t = live.t, c = live.c;
-    const tient = (n, r) => (n === moi ? (R[r] || {}).role === 'active' : n.vivant && ((p.res || {})[r] || {}).role === 'active');
+    const tient = (n, r) => (n === moi ? (R[r] || {}).role === 'active' : n.vivant && !n.coupe && ((p.res || {})[r] || {}).role === 'active');
     const porteur = (r) => [A, B].find((n) => tient(n, r)) || null;
     const vipA = sansPrefixe(a.vip), vipB = sansPrefixe(a.vip_b);
     // adresse de gauche = ressource dont le nœud préféré est 01a (gauche) : pas de liens croisés (2026-12-20)
@@ -701,7 +709,10 @@
     c.tm = tmMoi && tmLui ? 'sous' : 'sous ko-t';
     t.tm2 = K.t('il départage {a} et {b} si l\'un ne répond plus', { a: A.nom, b: B.nom });
     const qui = (r) => { const n = porteur(r); return n ? n.nom : K.t('personne'); };
-    live.expl = !lui.vivant
+    live.expl = o.coupe
+      ? ['warn', K.t('Maintenance de {n}', { n: o.coupe.nom }), K.t('{n} en maintenance — réplication et lien HA coupés volontairement. {o} sert {r} seul et retient ce qui change ; à la sortie : lien HA d\'abord, resynchronisation ensuite, puis retour des données de {n}.',
+        { n: o.coupe.nom, o: (o.coupe === moi ? lui : moi).nom, r: sert(o.coupe === moi ? lui : moi).join(' ' + K.t('et') + ' ') || '—' })]
+      : !lui.vivant
       ? ['ko', K.t('{n} injoignable', { n: lui.nom }), K.t('Plus de nouvelles de {n} ni par la réplication ni par le management.', { n: lui.nom }) + ' '
         + (tmMoi ? (tmLui ? K.t('Le témoin voit encore {l} : {m} ne prend rien (simple coupure de liens).', { l: lui.nom, m: moi.nom })
           : K.t('Le témoin ne le voit plus non plus : {m} reprend ses données après 20 s.', { m: moi.nom })) : K.t('Le témoin ne répond pas non plus : {m} se met en retrait pour ne rien servir en double.', { m: moi.nom }))
@@ -726,7 +737,8 @@
       const moi = n.name === a.node, p = P[n.name] || {};
       const res = moi ? Object.fromEntries(Object.entries(a.ressources || {}).map(([r, x]) => [r, { role: x.role, disk: (x.drbd || {}).disk, cs: (x.drbd || {}).cs,
         pdsk: (x.drbd || {}).peer_disk, sync: (x.drbd || {}).sync }])) : (p.res || {});
-      return { x: X[i], i, nom: n.name, moi, vivant: moi || !!vivants[n.name], maint: moi ? a.maintenance : !!p.maint, res,
+      const cp = moi ? !!a.coupe_lien : (a.pairs_coupes || []).includes(n.name);
+      return { x: X[i], i, nom: n.name, moi, coupe: cp, vivant: moi || cp || !!vivants[n.name], maint: cp || (moi ? a.maintenance : !!p.maint), res: cp && !moi ? {} : res,
         mgmt: n.mgmt_ip, rep: n.rep_ip, roles: (moi ? a.roles : p.roles) || {}, mgmtIf: moi ? a.mgmt_iface : p.mgmt_iface,
         stIf: moi ? a.iface : p.iface, st: sansPrefixe(moi ? a.st_ip : p.st_ip), repIf: moi ? a.rep_iface : p.rep_iface };
     });
@@ -813,7 +825,39 @@
       : a.mgmt_iface && a.mgmt_iface.includes('.') && lien(a.mgmt_iface) === lien(a.iface) ? 'vmg' : 'port';
     const hl = {};
     N.forEach((n) => { if (n.mgmt) hl['c3-nom-' + n.x] = hl['s3-nom-' + n.x] = 'https://' + n.mgmt + '/'; });
-    return K.haSchema({ etat: 'ok', mode: 'n3', var: varN3, expl, t, c, p3, cp3, sync3, s3, down3, actif: 'a', hb: 'ok', cp: 'ok', h: hl });
+    const nc = N.filter((n) => n.coupe);
+    const expl2 = nc.length ? ['warn', K.t('Maintenance de {n}', { n: nc.map((n) => n.nom).join(' ' + K.t('et') + ' ') }),
+      K.t('{n} en maintenance — réplication et lien HA coupés volontairement. Ses données sont servies par son voisin ; à la sortie : lien HA d\'abord, resynchronisation ensuite, puis retour de ses données.', { n: nc.map((n) => n.nom).join(' ' + K.t('et') + ' ') }) + ' ' + qui + '.'] : expl;
+    return avecEtapes(K.haSchema({ etat: 'ok', mode: 'n3', var: varN3, expl: expl2, t, c, p3, cp3, sync3, s3, down3, actif: 'a', hb: 'ok', cp: 'ok', h: hl }), st);
+  }
+
+  /* Étapes de la dernière entrée / sortie de maintenance (demande du 2026-12-24) : affichées sous les deux
+     schémas tant que la procédure tourne, a échoué ou que le nœud est en maintenance. */
+  const ETAPE = {
+    entree: { bascule: 'Bascule des données vers l\'autre nœud', replication: 'Réplication coupée proprement', lien: 'Lien HA coupé proprement' },
+    sortie: { lien: 'Lien HA rétabli et cohérence vérifiée', synchro: 'Resynchronisation jusqu\'à UpToDate/UpToDate', activation: 'Nœud remis en service' },
+    arret: { services: 'Services du cluster arrêtés' },
+    reprise: { reprise: 'Cluster remis en service par ce nœud' },
+  };
+  const SENS = { entree: 'Entrée en maintenance', sortie: 'Sortie de maintenance', arret: 'Arrêt du cluster', reprise: 'Remise en service du cluster' };
+  const ETAT_ETAPE = { attente: ['à faire', 'off'], encours: ['en cours', 'warn'], fait: ['fait', 'ok'], echec: ['échec', 'ko'] };
+  function avecEtapes(el, st) {
+    const a = st.agent, pr = (st.daemon || {}).proc || {};
+    if (!pr.sens || !(pr.etapes || []).length) return el;
+    const recent = !pr.fin || pr.erreur || a.maintenance || Date.now() / 1000 - pr.fin < 120;
+    if (!recent) return el;
+    const hm = (t) => (t ? new Date(t * 1000).toLocaleTimeString(K.locale()) : '');
+    const bloc = () => h('div', { class: 'ha-etapes' + (pr.erreur ? ' ko' : pr.fin ? ' ok' : ' warn') },
+      h('b', {}, K.t(SENS[pr.sens] || pr.sens) + ' — ' + a.node + (pr.fin ? (pr.erreur ? ' — ' + K.t('échec') : ' — ' + K.t('terminée')) : ' — ' + K.t('en cours'))),
+      h('ol', {}, ...(pr.etapes || []).map((e) => {
+        const [lib, cl] = ETAT_ETAPE[e.etat] || [e.etat, 'off'];
+        return h('li', { class: 'et-' + cl }, h('span', { class: 'pt-' + cl }),
+          h('span', { class: 'et-lib' }, K.t(((ETAPE[pr.sens] || {})[e.id]) || e.id)),
+          h('span', { class: 'et-etat' }, K.t(lib) + (e.t ? ' · ' + hm(e.t) : '')),
+          e.detail ? h('span', { class: 'et-detail mono' }, e.detail) : null);
+      })));
+    el.querySelectorAll('.explication').forEach((b) => b.parentNode.insertBefore(bloc(), b));
+    return el;
   }
 
   /* Ce kstore est le témoin d'un ou plusieurs clusters actif / actif : nœuds vus, dernier contact, retrait. */
@@ -867,6 +911,45 @@
         return false;
       } }],
     });
+  }
+
+  /* Maintenance par étapes (2026-12-24) : entrée / sortie (la procédure tourne dans le démon, ses étapes s'affichent
+     sous les schémas), « Arrêter le cluster » sur le dernier nœud en service quand tous les autres sont en
+     maintenance (bug 6). */
+  function boutonsMaint(a, d) {
+    const out = [];
+    if (d.en_cours) return [K.btn('Procédure en cours…', () => {}, '', { disabled: true }, 'hourglass')];
+    const autres = a.mode === 'n3' ? (a.nodes || []).map((n) => n.name).filter((n) => n !== a.node) : [a.peer];
+    const tousCoupes = autres.length && autres.every((n) => (a.pairs_coupes || []).includes(n));
+    if (a.maintenance) {
+      out.push(K.btn(a.arret ? 'Remettre le cluster en service' : 'Sortir de maintenance', async () => {
+        await K.post('/api/ha/maintenance', { on: false });
+        K.toast(a.arret ? 'Remise en service du cluster lancée.' : 'Sortie de maintenance lancée : lien HA, resynchronisation, puis remise en service (étapes sous le schéma).', 'ok', 8000);
+        K.refresh();
+      }, 'btn-primary', {}, 'circle-check'));
+    } else if (tousCoupes) {
+      out.push(K.btn('Arrêter le cluster', () => K.confirmDanger(K.t('Arrêter le cluster {c}', { c: a.cluster }),
+        K.t('{n} est le dernier nœud en service : il cesse de servir les données (adresses, partages, cibles), puis peut être éteint. Au redémarrage, « Remettre le cluster en service » sur {n} d\'abord, puis sortir les autres nœuds de maintenance.', { n: a.node }), a.cluster,
+        async (c, totp) => { await K.post('/api/ha/arret', { confirm: c, totp }); K.toast('Arrêt du cluster lancé.', 'warn', 8000); K.refresh(); }), 'btn-danger', {}, 'power'));
+    } else {
+      out.push(K.btn('Mettre en maintenance', async () => {
+        await K.post('/api/ha/maintenance', { on: true });
+        K.toast('Mise en maintenance lancée : bascule, réplication coupée, lien HA coupé (étapes sous le schéma).', 'ok', 8000);
+        K.refresh();
+      }, 'btn-primary', {}, 'circle-pause'));
+    }
+    return out;
+  }
+  function notesMaint(el, a, d) {
+    if (a.coupe_lien) el.append(K.note('Ce nœud est en maintenance : réplication et lien HA coupés volontairement. Il peut être mis à jour, redémarré ou éteint sans effet sur le cluster ; « Sortir de maintenance » rétablit d\'abord le lien HA, resynchronise ensuite, puis seulement le remet en service.', 'info'));
+    else if (a.arret) el.append(K.note('Cluster arrêté : ce nœud ne sert plus rien et peut être éteint. Ses copies sont les plus récentes : au redémarrage, « Remettre le cluster en service » ici d\'abord.', 'warn'));
+    (a.pairs_coupes || []).forEach((n) => el.append(K.note(K.t('{n} en maintenance — réplication et lien HA coupés volontairement : ce nœud sert seul ; aucune bascule, aucune alerte à son sujet jusqu\'à sa sortie de maintenance.', { n }), 'info')));
+    // bug 7 : réplication arrêtée sur un nœud en maintenance sans coupure voulue (procédure interrompue)
+    const cs = Object.values(a.ressources || { kha: { drbd: a.drbd } }).map((x) => (x.drbd || {}).cs);
+    if (a.maintenance && !a.coupe_repl && !a.arret && !d.en_cours && cs.some((x) => x && x !== 'Connected' && !/Sync/.test(x)))
+      el.append(K.note(K.t('Réplication arrêtée ({cs}) sur ce nœud en maintenance, sans coupure voulue : « Sortir de maintenance » la reprend (resynchronisation) avant de remettre le nœud en service.', { cs: cs.join(', ') }), 'warn'));
+    const pr = d.proc || {};
+    if (pr.erreur && !d.en_cours) el.append(K.note(K.t('{s} : échec — {e}', { s: K.t(SENS[pr.sens] || pr.sens), e: pr.erreur }), 'danger'));
   }
 
   // nœud en maintenance : mettre à jour, redémarrer, éteindre (refusés par l'API hors maintenance), 2026-12-20
@@ -923,6 +1006,42 @@
     });
   }
 
+  /* Réglages de performance de la réplication DRBD (persistants, recopiés sur le pair, appliqués à chaud). */
+  const DRBD_LIB = [
+    ['resync_rate_mib', 'resync-rate', 'Débit de départ de la resynchronisation (Mo/s).'],
+    ['c_plan_ahead', 'c-plan-ahead', 'Régulateur dynamique, en dixièmes de seconde ; 0 = débit fixe (resync-rate).'],
+    ['c_fill_target_mib', 'c-fill-target', 'Données en vol visées par le régulateur (Mo).'],
+    ['c_min_rate_mib', 'c-min-rate', 'Débit minimal garanti à la resynchronisation pendant les écritures des clients (Mo/s).'],
+    ['c_max_rate_mib', 'c-max-rate', 'Plafond de la resynchronisation (Mo/s).'],
+    ['max_buffers', 'max-buffers', 'Tampons de réception (pages de 4 Kio).'],
+    ['max_epoch_size', 'max-epoch-size', 'Écritures entre deux barrières.'],
+    ['sndbuf_kib', 'sndbuf-size', 'Tampon d\'envoi TCP (Kio) ; 0 = automatique.'],
+    ['rcvbuf_kib', 'rcvbuf-size', 'Tampon de réception TCP (Kio) ; 0 = automatique.'],
+  ];
+  async function reglagesDrbd() {
+    const r = await K.get('/api/ha/drbd');
+    const inp = {};
+    const champs = DRBD_LIB.map(([k, nom, aide]) => {
+      inp[k] = K.input({ type: 'number', min: r.bornes[k][0], max: r.bornes[k][1], step: 1, value: r.reglages[k], 'aria-label': nom });
+      return K.field(h('code', {}, nom), inp[k], K.t(aide) + ' ' + K.t('Défaut {d}, de {a} à {b}.', { d: r.defauts[k], a: r.bornes[k][0], b: r.bornes[k][1] }));
+    });
+    const enService = Object.entries(r.actuels || {}).map(([res, v]) => h('div', {}, h('b', {}, res), ' : ',
+      h('code', {}, DRBD_LIB.map(([k, nom]) => nom + ' ' + (v[k] || '—')).join(' ; '))));
+    const body = h('div', {}, K.note('Valeurs communes au cluster : enregistrées sur ce nœud, recopiées sur le pair avec la configuration et appliquées à chaud (drbdadm adjust), sans coupure. Elles restent après un redémarrage.'),
+      h('div', { class: 'form' }, ...champs),
+      enService.length ? K.dsection('En service (drbdsetup show)', 'activity', h('div', { class: 'mono' }, ...enService)) : null);
+    K.modal('Réglages de la réplication', body, [
+      { label: 'Valeurs par défaut', kind: 'btn-ghost', left: true, action: () => { for (const [k] of DRBD_LIB) inp[k].value = r.defauts[k]; return true; } },
+      { label: 'Annuler', kind: 'btn-ghost' },
+      { label: 'Enregistrer et appliquer', kind: 'btn-primary', icon: 'check', action: async () => {
+        const reglages = {};
+        for (const [k] of DRBD_LIB) reglages[k] = parseInt(inp[k].value, 10);
+        await K.put('/api/ha/drbd', { reglages });
+        K.toast('Réglages de la réplication appliqués.', 'ok');
+      } }], { icon: 'gauge', wide: true });
+  }
+  const btnDrbd = () => K.btn('Réglages de la réplication', () => reglagesDrbd().catch(K.err), '', {}, 'gauge');
+
   // schéma illustré du cluster (généré par tools/docs/schema-ha.py → pages/ha-schema.js) : même élément d'un
   // rafraîchissement à l'autre (5 s), la situation choisie (maintenance, panne…) reste affichée (2026-12-20)
   const schema = () => (K._haSchemaEl = K._haSchemaEl || K.haSchema());
@@ -959,16 +1078,12 @@
       const actions = [];
       if (a.mode === 'n3') {
         // 3 nœuds : maintenance = confier ses données au voisin ; pas de « Basculer » (chaque nœud sert les siennes)
-        if (admin) actions.push(a.maintenance
-          ? K.btn('Sortir de maintenance', async () => { await K.post('/api/ha/maintenance', { on: false }); K.toast(K.t('Resynchronisation, puis retour automatique des données de {n}.', { n: a.node }), 'ok'); K.refresh(); }, 'btn-primary', {}, 'circle-check')
-          : K.btn('Mettre en maintenance', async () => {
-            K.toast(K.t('Données de {n} confiées à son voisin…', { n: a.node })); await K.post('/api/ha/maintenance', { on: true }); K.toast(K.t('{n} en maintenance.', { n: a.node }), 'ok'); K.refresh();
-          }, 'btn-primary', {}, 'circle-pause'));
-        const morts = Object.entries(d.peers_alive || {}).filter(([, v]) => !v).map(([n]) => n);
+        if (admin) actions.push(...boutonsMaint(a, d));
+        const morts = Object.entries(d.peers_alive || {}).filter(([, v]) => !v).map(([n]) => n).filter((n) => !(a.pairs_coupes || []).includes(n));
         // « Forcer » seulement pour une ressource de ce nœud que personne ne sert (dernier nœud gelé, démarrage seul)
         const servie = (r) => (a.ressources[r] || {}).role === 'active' || Object.entries(d.peers || {}).some(([n, p]) => (d.peers_alive || {})[n] && ((p.res || {})[r] || {}).role === 'active');
         const libres = Object.keys(a.ressources || {}).filter((r) => !servie(r));
-        if (admin && morts.length && libres.length) actions.push(K.btn('Forcer l\'activation', () => K.confirmDanger(K.t('Forcer {n} à servir {r}', { n: a.node, r: libres.map((r) => ({ kha: 'A', khb: 'B', khc: 'C' })[r]).join(' ' + K.t('et') + ' ') }),
+        if (admin && morts.length && libres.length && !a.coupe_lien && !a.coupe_repl) actions.push(K.btn('Forcer l\'activation', () => K.confirmDanger(K.t('Forcer {n} à servir {r}', { n: a.node, r: libres.map((r) => ({ kha: 'A', khb: 'B', khc: 'C' })[r]).join(' ' + K.t('et') + ' ') }),
           K.t(morts.length > 1 ? 'À n\'utiliser que si {n} sont réellement arrêtés : sinon deux nœuds serviraient des données divergentes.' : 'À n\'utiliser que si {n} est réellement arrêté : sinon deux nœuds serviraient des données divergentes.', { n: morts.join(' ' + K.t('et') + ' ') }), a.node,
           async (_n, totp) => { await K.post('/api/ha/force', { totp: totp || undefined }); K.refresh(); }), 'btn-danger', {}, 'power'));
         if (admin) actions.push(K.btn('Modifier le réseau', async () => {
@@ -977,6 +1092,7 @@
         }, '', {}, 'network'));
         actions.push(...actionsMaint(a));
         if (admin) actions.push(K.btn('Remplacer un nœud', () => remplacer(a, d), '', {}, 'git-compare-arrows'));
+        if (admin) actions.push(btnDrbd());
         if (admin) actions.push(K.btn('Jeton d\'appairage', async () => {
           const r = await K.get('/api/ha/jeton');
           K.modal('Jeton d\'appairage', h('div', {}, K.note('À coller sur les nœuds 2 et 3 (« Rejoindre un cluster »). Il contient la clé partagée du cluster.', 'warn'), h('pre', { class: 'joblog mono' }, r.jeton)), [{ label: 'Fermer' }], { icon: 'key-round' });
@@ -986,6 +1102,7 @@
         if (d.error) el.append(K.note(K.t('Démon kstore-ha : {e}', { e: K.t(d.error) }), 'danger'));
         if (d.alert) el.append(K.note(d.alert, 'warn'));
         if (d.ecart) el.append(K.note(d.ecart, 'warn'));
+        notesMaint(el, a, d);
         for (const [r, x] of Object.entries(a.ressources || {}))
           if (x.incomplete) el.append(K.note(K.t('Données {l} : reprises par ce nœud mais leur configuration n\'a pas pu être appliquée en entier ; l\'adresse {ip} n\'est pas posée tant qu\'une application n\'a pas réussi.', { l: ({ kha: 'A', khb: 'B', khc: 'C' })[r], ip: x.vip }), 'danger'));
         const porteurA = ((a.ressources || {}).kha || {}).role === 'active' ? a.node
@@ -995,35 +1112,26 @@
         el.append(schemaN3(st), K.card('Événements', K.table([{ label: 'Heure', render: (e) => quand(e.t) }, { label: 'Événement', key: 'msg' }],
           (d.events || []).slice().reverse(), { compact: true, empty: 'Aucun événement depuis le démarrage du démon.' }), null, 'scroll-text'));
         clearTimeout(K._haT);
-        K._haT = setTimeout(() => { if (K.cur === 'ha') K.refresh(); }, 5000);
+        K._haT = setTimeout(() => { if (K.cur === 'ha') K.refresh(); }, d.en_cours ? 2000 : 5000);
         return;
       }
       const aa = a.mode === 'aa';
+      const coupeIci = a.coupe_lien || a.coupe_repl, pairCoupe = (a.pairs_coupes || []).includes(a.peer);
+      if (admin) actions.push(...boutonsMaint(a, d));
       if (admin && aa) {
         // actif / actif : chacun sert ses données ; maintenance = rendre ce qu'il sert à l'autre, pas de « Basculer »
-        actions.push(a.maintenance
-          ? K.btn('Sortir de maintenance', async () => { await K.post('/api/ha/maintenance', { on: false }); K.toast(K.t('Resynchronisation, puis retour automatique des données de {n}.', { n: a.node }), 'ok'); K.refresh(); }, 'btn-primary', {}, 'circle-check')
-          : K.btn('Mettre en maintenance', async () => {
-            K.toast(K.t('Données de {n} confiées à {p}…', { n: a.node, p: a.peer })); await K.post('/api/ha/maintenance', { on: true }); K.toast(K.t('{n} en maintenance, {p} sert A et B.', { n: a.node, p: a.peer }), 'ok'); K.refresh();
-          }, 'btn-primary', {}, 'circle-pause'));
         const libres = Object.keys(a.ressources || {}).filter((r) => a.ressources[r].role !== 'active');
-        if (!d.peer_alive && libres.length) actions.push(K.btn('Forcer l\'activation', () => K.confirmDanger(K.t('Forcer {n} à servir {r}', { n: a.node, r: libres.map((r) => NOM_RES[r]).join(' ' + K.t('et') + ' ') }),
+        if (!d.peer_alive && !pairCoupe && !coupeIci && libres.length) actions.push(K.btn('Forcer l\'activation', () => K.confirmDanger(K.t('Forcer {n} à servir {r}', { n: a.node, r: libres.map((r) => NOM_RES[r]).join(' ' + K.t('et') + ' ') }),
           K.t('À n\'utiliser que si {p} est réellement arrêté : sinon les deux nœuds serviraient des données divergentes.', { p: a.peer }), a.node,
           async (_n, totp) => { await K.post('/api/ha/force', { totp: totp || undefined }); K.refresh(); }), 'btn-danger', {}, 'power'));
       }
-      if (admin && !aa && a.role === 'active') {
-        actions.push(K.btn('Mettre en maintenance', async () => {
-          K.toast(K.t('Bascule vers {p} en cours…', { p: a.peer })); await K.post('/api/ha/maintenance', { on: true }); K.toast(K.t('Ce nœud est en maintenance, {p} est actif.', { p: a.peer }), 'ok'); K.refresh();
-        }, 'btn-primary', {}, 'circle-pause'));
+      if (admin && !aa && a.role === 'active' && !pairCoupe) {
         actions.push(K.btn(['Basculer vers ', h('span', { class: 'nocase' }, a.peer)], async () => {
           await K.post('/api/ha/switchover'); K.toast(K.t('{p} est actif.', { p: a.peer }), 'ok'); K.refresh();
         }, '', {}, 'refresh-cw'));
       }
       if (admin && !aa && a.role === 'passive') {
-        actions.push(a.maintenance
-          ? K.btn('Sortir de maintenance', async () => { await K.post('/api/ha/maintenance', { on: false }); K.toast('Nœud passif, resynchronisation en cours.', 'ok'); K.refresh(); }, 'btn-primary', {}, 'circle-check')
-          : K.btn('Mettre en maintenance', async () => { await K.post('/api/ha/maintenance', { on: true }); K.refresh(); }, '', {}, 'circle-pause'));
-        if (!d.peer_alive) actions.push(K.btn('Forcer l\'activation', () => K.confirmDanger(K.t('Forcer l\'activation de {n}', { n: a.node }),
+        if (!d.peer_alive && !pairCoupe && !coupeIci) actions.push(K.btn('Forcer l\'activation', () => K.confirmDanger(K.t('Forcer l\'activation de {n}', { n: a.node }),
           K.t('À n\'utiliser que si {p} est réellement arrêté : sinon les deux nœuds serviraient des données divergentes.', { p: a.peer }), a.node,
           async (_n, totp) => { await K.post('/api/ha/force', { totp: totp || undefined }); K.refresh(); }), 'btn-danger', {}, 'power'));
       }
@@ -1033,6 +1141,7 @@
       }, '', {}, 'network'));
       actions.push(...actionsMaint(a));
       if (admin) actions.push(K.btn(K.t('Remplacer {p}', { p: a.peer }), () => remplacer(a, d), '', {}, 'git-compare-arrows'));
+      if (admin) actions.push(btnDrbd());
       if (admin && !aa) actions.push(K.btn('Passer en actif / actif', async () => {
         const disks = await K.get('/api/disks');
         versActifActif(a, disks);
@@ -1044,6 +1153,7 @@
       el.append(K.pageHead('Cluster ' + a.cluster, a.node + ' ↔ ' + a.peer + ' ' + (aa ? K.t('— actif / actif, adresses {a} et {b}, témoin {t}', { a: a.vip, b: a.vip_b, t: a.temoin })
         : K.t('— IP du cluster {ip}', { ip: a.vip })), actions, { icon: 'split' }));
       if (d.error) el.append(K.note(K.t('Démon kstore-ha : {e}', { e: K.t(d.error) }), 'danger'));
+      notesMaint(el, a, d);
       if (a.iface === a.mgmt_iface) el.append(K.note(h('span', {}, 'Le stockage (IP du cluster) partage l\'interface de management. Séparez-les avec « Modifier le réseau », sur les deux nœuds.'), 'warn'));
       if (d.ecart) el.append(K.note(d.ecart, 'warn'));
       for (const [r, x] of Object.entries(a.ressources || {}))
@@ -1059,7 +1169,7 @@
       el.append(schemaReel(st), K.card('Événements', K.table([{ label: 'Heure', render: (e) => quand(e.t) }, { label: 'Événement', key: 'msg' }],
           (d.events || []).slice().reverse(), { compact: true, empty: 'Aucun événement depuis le démarrage du démon.' }), null, 'scroll-text'));
       clearTimeout(K._haT);
-      K._haT = setTimeout(() => { if (K.cur === 'ha') K.refresh(); }, 5000);
+      K._haT = setTimeout(() => { if (K.cur === 'ha') K.refresh(); }, d.en_cours ? 2000 : 5000);
     },
   };
 })();

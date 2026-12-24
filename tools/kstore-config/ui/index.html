@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kstore-config</title>
+<style>
+:root { --bg:#151b21; --bg2:#1b232b; --card:#212b35; --line:#33414e; --txt:#e6edf3; --mut:#9fb0bf; --acc:#49afd9;
+        --ok:#5eb715; --warn:#efc006; --err:#f35e44; --font: "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--txt); font: 14px/1.45 var(--font); }
+header { display:flex; align-items:center; gap:14px; padding:10px 18px; background:#0f1419; border-bottom:1px solid var(--line); }
+header .logo { font-weight:700; font-size:18px; } header .logo b { color:var(--acc); }
+header .sp { flex:1; } header .v { color:var(--mut); font-size:12px; }
+button, .btn { background:var(--bg2); color:var(--txt); border:1px solid var(--line); border-radius:4px; padding:6px 12px; font:inherit; cursor:pointer; }
+button:hover { border-color:var(--acc); } button.pri { background:#0072a3; border-color:#0072a3; } button.dan { color:var(--err); }
+main { display:grid; grid-template-columns: 220px 1fr 420px; min-height: calc(100vh - 52px); }
+nav { background:var(--bg2); border-right:1px solid var(--line); padding:10px 0; }
+nav a { display:block; padding:8px 18px; color:var(--txt); text-decoration:none; border-left:3px solid transparent; }
+nav a.on { background:var(--card); border-left-color:var(--acc); } nav a .pt { float:right; color:var(--mut); font-size:12px; }
+nav a .pt.def { color:var(--ok); }
+section#form { padding:16px 22px; overflow:auto; }
+aside { border-left:1px solid var(--line); background:var(--bg2); padding:14px; overflow:auto; }
+h2 { margin:0 0 4px; font-size:18px; } p.lead { color:var(--mut); margin:0 0 14px; }
+.f { display:grid; grid-template-columns: 220px 1fr; gap:6px 12px; align-items:start; margin:6px 0; }
+.f > label { padding-top:6px; color:var(--mut); } .f > label code { color:var(--txt); font-size:12px; }
+header select { width:auto; } header button, header .btn { white-space:nowrap; }
+input[type=text], input[type=number], input[type=password], select, textarea { width:100%; background:#0f1419; color:var(--txt);
+  border:1px solid var(--line); border-radius:3px; padding:6px 8px; font: 13px/1.35 ui-monospace, "DejaVu Sans Mono", monospace; }
+textarea { min-height:56px; } input:focus, select:focus, textarea:focus { outline:none; border-color:var(--acc); }
+.obj { border:1px solid var(--line); border-radius:4px; padding:8px 12px; margin:4px 0; background:rgba(255,255,255,.02); }
+.item { border:1px solid var(--line); border-left:3px solid var(--acc); border-radius:4px; padding:6px 10px; margin:6px 0; }
+.item .hd { display:flex; justify-content:space-between; align-items:center; color:var(--mut); font-size:12px; }
+.hint { color:var(--mut); font-size:12px; margin-top:2px; }
+.errs { list-style:none; padding:0; margin:0; } .errs li { color:var(--err); padding:3px 0; border-bottom:1px solid var(--line); font-size:13px; }
+.okmsg { color:var(--ok); } pre { white-space:pre-wrap; word-break:break-all; background:#0f1419; border:1px solid var(--line);
+  padding:8px; border-radius:4px; font-size:12px; max-height:55vh; overflow:auto; }
+.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0; }
+.note { border-left:3px solid var(--acc); background:var(--card); padding:8px 12px; margin:10px 0; color:var(--txt); }
+.note.warn { border-left-color:var(--warn); }
+.def-toggle { color:var(--mut); font-size:12px; } .pill { font-size:12px; padding:1px 8px; border-radius:9px; border:1px solid var(--line); }
+.pill.ok { color:var(--ok); border-color:var(--ok); } .pill.err { color:var(--err); border-color:var(--err); }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo"><b>k</b>store-config</span>
+  <span class="v">@@VERSION@@ · hors ligne · AGPL-3.0-or-later</span>
+  <span class="sp"></span>
+  <button id="b-new" data-t="Nouveau">Nouveau</button>
+  <label class="btn"><span data-t="Ouvrir…">Ouvrir…</span><input id="b-open" type="file" accept=".yaml,.yml,.json" hidden></label>
+  <button id="b-save" class="pri" data-t="Enregistrer (YAML)">Enregistrer (YAML)</button>
+  <button id="b-json" data-t="Enregistrer (JSON)">Enregistrer (JSON)</button>
+  <select id="lang" aria-label="langue"><option value="fr">Français</option><option value="en">English</option></select>
+  <button id="b-quit" class="dan" data-t="Quitter">Quitter</button>
+</header>
+<main>
+  <nav id="nav"></nav>
+  <section id="form"></section>
+  <aside>
+    <div class="row"><b data-t="Vérification">Vérification</b> <span id="etat"></span></div>
+    <ul class="errs" id="errs"></ul>
+    <div class="row"><b data-t="Aperçu du fichier">Aperçu du fichier</b></div>
+    <pre id="apercu"></pre>
+  </aside>
+</main>
+<script>
+'use strict';
+const JETON = '@@JETON@@';
+let SCHEMA = null, DOC = null, CUR = 'install', LANG = (navigator.language || 'fr').startsWith('fr') ? 'fr' : 'en';
+let NOMFICHIER = 'kstore-config.yaml', SECRETS = { chap: {}, user_passwords: {} };
+
+const EN = { 'Nouveau': 'New', 'Ouvrir…': 'Open…', 'Enregistrer (YAML)': 'Save (YAML)', 'Enregistrer (JSON)': 'Save (JSON)', 'Quitter': 'Quit',
+  'Vérification': 'Check', 'Aperçu du fichier': 'File preview', 'valide': 'valid', 'erreurs': 'errors', 'défini': 'set', 'Ajouter': 'Add', 'Retirer': 'Remove',
+  'une valeur par ligne': 'one value per line', 'Fichier': 'File', 'Installation': 'Installation', 'Système': 'System', 'Réseau': 'Network',
+  'Compte admin': 'Admin account', 'Console': 'Console', 'Annuaire': 'Directory', 'Haute disponibilité': 'High availability', 'Stockage': 'Storage',
+  'Options': 'Options', 'Secrets': 'Secrets', 'Informations': 'Information', 'non défini': 'not set',
+  'Mot de passe': 'Password', 'Confirmation': 'Confirmation', 'Calculer le hash': 'Compute the hash', 'Phrase de passe': 'Passphrase',
+  'Chiffrer dans le fichier': 'Encrypt into the file', 'Déchiffrer': 'Decrypt', 'Retirer les secrets': 'Remove the secrets',
+  'Les mots de passe diffèrent.': 'Passwords differ.', 'Hash calculé.': 'Hash computed.', 'Secrets chiffrés dans le fichier.': 'Secrets encrypted into the file.',
+  'Fichier fermé : vous pouvez fermer cet onglet.': 'Application stopped: you can close this tab.', 'référence': 'reference', 'valeur': 'value',
+  'utilisateur': 'user' };
+const tr = (s) => (LANG === 'en' && EN[s]) || s;
+const SECTIONS = [
+  ['install', 'Installation', 'Lu par l\'assistant de l\'ISO : langue, clavier, disque système (miroir sur 2 disques), installation sans question.'],
+  ['system', 'Système', 'Nom d\'hôte (15 caractères, minuscules), fuseau horaire, serveurs NTP.'],
+  ['network', 'Réseau', 'Réseau de management simple (DHCP / IP fixe / VLAN) OU document réseau complet de la page Réseau.'],
+  ['admin', 'Compte admin', 'Compte admin local de secours : hash scrypt du mot de passe ; TOTP enrôlé à la première connexion.'],
+  ['console', 'Console', 'Compte console kstore-ops (installation seulement) : hash du mot de passe, clés SSH.'],
+  ['directory', 'Annuaire', 'Keycloak (OIDC) et jonction Active Directory (mot de passe dans les secrets).'],
+  ['ha', 'Haute disponibilité', 'Création ou jonction d\'un cluster actif / passif ou actif / actif.'],
+  ['storage', 'Stockage', 'État désiré : RAID, pools ZFS, LVM, volumes, partages NFS / SMB, iSCSI, NVMe/TCP, utilisateurs, quotas, snapshots, services, syslog.'],
+  ['options', 'Options', 'Premier démarrage : autoriser l\'effacement des disques par le plan de stockage.'],
+  ['secrets', 'Secrets', 'Jamais en clair : chiffrés par une phrase de passe (AES-256-GCM, scrypt), comme dans kstore.'],
+  ['meta', 'Informations', 'Commentaire et provenance du fichier.'],
+];
+const LIB = { hostname: 'Nom d\'hôte', timezone: 'Fuseau horaire', ntp: 'Serveurs NTP', language: 'Langue', keyboard: 'Clavier', disks: 'Disques',
+  mirror: 'Miroir RAID 1', unattended: 'Sans aucune question', management: 'Management (simple)', full: 'Réseau complet', interface: 'Carte',
+  mode: 'Mode', address: 'Adresse (IP/préfixe)', gateway: 'Passerelle', dns: 'DNS', search: 'Domaines de recherche', vlan: 'VLAN',
+  username: 'Identifiant', password_hash: 'Hash du mot de passe', ssh_keys: 'Clés SSH', name: 'Nom', enabled: 'Activé', comment: 'Commentaire',
+  wipe_disks: 'Effacer les disques au 1er démarrage', volumes: 'Volumes', raids: 'RAID logiciels', zpools: 'Pools ZFS', volume_groups: 'Groupes LVM',
+  nfs_exports: 'Exports NFS', smb_shares: 'Partages SMB', iscsi_targets: 'Cibles iSCSI', nvme_subsystems: 'Sous-systèmes NVMe/TCP',
+  users: 'Utilisateurs', groups: 'Groupes', quotas: 'Quotas', snapshot_policies: 'Politiques de snapshots', services: 'Services', syslog: 'Syslog distant',
+  realm: 'Domaine', user: 'Compte de jonction', ou: 'OU', oidc: 'Keycloak (OIDC)', ad: 'Active Directory', issuer: 'Issuer', client_id: 'Client',
+  roles: 'Groupes → rôles', public_url: 'URL publique', cluster: 'Cluster', node: 'Ce nœud', peer: 'Partenaire', vip: 'IP du cluster',
+  iface: 'Interface de stockage', mgmt_iface: 'Interface de management', disk: 'Disque répliqué', layout: 'Disposition', level: 'Niveau', size_gib: 'Taille (Gio)' };
+
+async function api(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Kstore-Token': JETON }, body: JSON.stringify(body || {}) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'text') e.textContent = v; else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+const ref = (s) => (s && s.$ref) ? SCHEMA.$defs[s.$ref.split('/').pop()] : s;
+function nonNul(s) {
+  s = ref(s);
+  if (s && s.anyOf) { const x = s.anyOf.filter((b) => b.type !== 'null'); if (x.length === 1 && s.anyOf.length === 2) return { opt: true, s: ref(x[0]), def: s.default }; }
+  return { opt: false, s };
+}
+function vide(s) {
+  s = ref(s);
+  if (s.const !== undefined) return s.const;
+  if (s.default !== undefined) return JSON.parse(JSON.stringify(s.default));
+  if (s.enum) return s.enum[0];
+  if (s.type === 'object' || s.properties) {
+    const o = {};
+    for (const k of s.required || []) o[k] = vide(nonNul(s.properties[k]).s);
+    return o;
+  }
+  if (s.type === 'array') return [];
+  if (s.type === 'boolean') return false;
+  if (s.type === 'integer' || s.type === 'number') return s.minimum !== undefined ? s.minimum : 0;
+  return '';
+}
+
+let tVal = null;
+function change() { clearTimeout(tVal); tVal = setTimeout(verifier, 250); dessinerNav(); }
+
+function champ(s, obj, key, required) {
+  const { opt, s: base, def } = nonNul(s);
+  const lab = el('label', {}, LANG === 'fr' && LIB[key] ? LIB[key] + ' ' : '', el('code', { text: key }));
+  const hint = [];
+  if (base.pattern) hint.push(base.pattern);
+  if (base.minimum !== undefined || base.maximum !== undefined) hint.push((base.minimum ?? '') + ' … ' + (base.maximum ?? ''));
+  if (base.format) hint.push(base.format);
+  if (def !== undefined && def !== null) hint.push('défaut : ' + JSON.stringify(def));
+  const zone = el('div');
+  const present = obj[key] !== undefined && obj[key] !== null;
+  if ((opt || !required) && (base.type === 'object' || base.properties || base.type === 'array' && ref(base.items || {}).properties)) {
+    const cb = el('input', { type: 'checkbox', checked: present });
+    const corps = el('div');
+    const dessine = () => { corps.innerHTML = ''; if (obj[key] !== undefined && obj[key] !== null) corps.append(rendre(base, obj, key)); };
+    cb.addEventListener('change', () => { if (cb.checked) obj[key] = vide(base); else delete obj[key]; dessine(); change(); });
+    zone.append(el('label', { class: 'def-toggle' }, cb, ' ', tr('défini')), corps);
+    dessine();
+  } else {
+    if (!present && required) obj[key] = vide(base);
+    zone.append(rendre(base, obj, key, opt || !required));
+  }
+  if (hint.length) zone.append(el('div', { class: 'hint', text: hint.join(' · ') }));
+  return el('div', { class: 'f' }, lab, zone);
+}
+
+function rendre(s, obj, key, facultatif) {
+  s = ref(s);
+  const v = obj[key];
+  const pose = (x) => { if ((x === '' || x === undefined) && facultatif) delete obj[key]; else obj[key] = x; change(); };
+  if (s.const !== undefined) { obj[key] = s.const; return el('code', { text: JSON.stringify(s.const) }); }
+  if (s.properties) {
+    if (typeof obj[key] !== 'object' || obj[key] === null) obj[key] = vide(s);
+    const o = obj[key];
+    const box = el('div', { class: 'obj' });
+    for (const [k, ps] of Object.entries(s.properties)) box.append(champ(ps, o, k, (s.required || []).includes(k)));
+    if (s.additionalProperties && typeof s.additionalProperties === 'object') box.append(dico(o, s.additionalProperties));
+    return box;
+  }
+  if (s.type === 'object' && s.additionalProperties) { if (!obj[key]) obj[key] = {}; return dico(obj[key], s.additionalProperties); }
+  if (s.type === 'array') {
+    const it = ref(s.items || {});
+    if (!Array.isArray(obj[key]) && !facultatif) obj[key] = [];
+    if (it.properties) {
+      if (!Array.isArray(obj[key])) obj[key] = [];
+      const lst = el('div');
+      const dessine = () => {
+        lst.innerHTML = '';
+        obj[key].forEach((x, i) => {
+          const holder = { v: x };
+          const corps = rendre(it, holder, 'v');
+          lst.append(el('div', { class: 'item' }, el('div', { class: 'hd' }, '#' + (i + 1) + (x && x.name ? ' — ' + x.name : ''),
+            el('button', { class: 'dan', onclick: () => { obj[key].splice(i, 1); dessine(); change(); } }, tr('Retirer'))), corps));
+          obj[key][i] = holder.v;
+        });
+        lst.append(el('button', { onclick: () => { obj[key].push(vide(it)); dessine(); change(); } }, '+ ' + tr('Ajouter')));
+      };
+      dessine();
+      return lst;
+    }
+    const ta = el('textarea', { title: tr('une valeur par ligne') });
+    ta.value = (obj[key] || []).join('\n');
+    ta.addEventListener('input', () => {
+      const lignes = ta.value.split('\n').map((x) => x.trim()).filter(Boolean);
+      obj[key] = (it.type === 'integer' || it.type === 'number') ? lignes.map(Number) : lignes;
+      if (!obj[key].length && facultatif) delete obj[key];
+      change();
+    });
+    return ta;
+  }
+  if (s.enum) {
+    const sel = el('select', {}, facultatif ? el('option', { value: '' }, '—') : null, s.enum.map((x) => el('option', { value: JSON.stringify(x), selected: JSON.stringify(x) === JSON.stringify(v) }, String(x))));
+    sel.addEventListener('change', () => pose(sel.value === '' ? undefined : JSON.parse(sel.value)));
+    return sel;
+  }
+  if (s.type === 'boolean') {
+    const cb = el('input', { type: 'checkbox', checked: !!v });
+    cb.addEventListener('change', () => { obj[key] = cb.checked; change(); });
+    return cb;
+  }
+  if (s.type === 'integer' || s.type === 'number') {
+    const i = el('input', { type: 'number', min: s.minimum, max: s.maximum, value: v === undefined ? '' : v });
+    i.addEventListener('input', () => pose(i.value === '' ? undefined : Number(i.value)));
+    return i;
+  }
+  const i = el(s.maxLength > 300 ? 'textarea' : 'input', { type: 'text', value: v === undefined ? '' : v, spellcheck: 'false' });
+  if (i.tagName === 'TEXTAREA') i.value = v || '';
+  i.addEventListener('input', () => pose(i.value));
+  return i;
+}
+
+function dico(o, vs) {
+  const box = el('div');
+  const dessine = () => {
+    box.innerHTML = '';
+    for (const k of Object.keys(o)) {
+      const kv = el('input', { type: 'text', value: k }), vv = el('input', { type: 'text', value: o[k] });
+      kv.addEventListener('change', () => { const x = o[k]; delete o[k]; o[kv.value] = x; dessine(); change(); });
+      vv.addEventListener('input', () => { o[k] = vv.value; change(); });
+      box.append(el('div', { class: 'row' }, kv, vv, el('button', { class: 'dan', onclick: () => { delete o[k]; dessine(); change(); } }, tr('Retirer'))));
+    }
+    box.append(el('button', { onclick: () => { o['nouveau' + Object.keys(o).length] = ''; dessine(); change(); } }, '+ ' + tr('Ajouter')));
+  };
+  dessine();
+  return box;
+}
+
+function dessinerNav() {
+  const nav = document.getElementById('nav');
+  nav.innerHTML = '';
+  for (const [k, t] of SECTIONS) {
+    const def = k === 'secrets' ? !!DOC.secrets : DOC[k] !== undefined;
+    nav.append(el('a', { href: '#', class: k === CUR ? 'on' : '', onclick: (e) => { e.preventDefault(); CUR = k; dessiner(); } }, tr(t),
+      el('span', { class: 'pt' + (def ? ' def' : ''), text: def ? '●' : '○' })));
+  }
+}
+
+function dessiner() {
+  dessinerNav();
+  const f = document.getElementById('form');
+  f.innerHTML = '';
+  const [k, t, lead] = SECTIONS.find((x) => x[0] === CUR);
+  f.append(el('h2', { text: tr(t) }), el('p', { class: 'lead', text: lead }));
+  if (k === 'secrets') return secrets(f);
+  if (k === 'admin') f.append(adminHash());
+  const ps = SCHEMA.properties[k];
+  const { s } = nonNul(ps);
+  const cb = el('input', { type: 'checkbox', checked: DOC[k] !== undefined });
+  const corps = el('div');
+  const d = () => { corps.innerHTML = ''; if (DOC[k] !== undefined) corps.append(rendre(s, DOC, k)); };
+  cb.addEventListener('change', () => { if (cb.checked) DOC[k] = vide(s); else delete DOC[k]; d(); change(); });
+  f.append(el('label', { class: 'def-toggle' }, cb, ' ', tr('défini')), corps);
+  d();
+}
+
+function adminHash() {
+  const p1 = el('input', { type: 'password', autocomplete: 'new-password' }), p2 = el('input', { type: 'password', autocomplete: 'new-password' });
+  const msg = el('span');
+  return el('div', { class: 'note' }, el('div', { class: 'f' }, el('label', {}, tr('Mot de passe')), p1), el('div', { class: 'f' }, el('label', {}, tr('Confirmation')), p2),
+    el('div', { class: 'row' }, el('button', { class: 'pri', onclick: async () => {
+      if (p1.value !== p2.value) { msg.textContent = tr('Les mots de passe diffèrent.'); return; }
+      try {
+        const r = await api('/api/hash', { password: p1.value });
+        DOC.admin = Object.assign({ username: 'kstore-admin' }, DOC.admin || {}, { password_hash: r.hash });
+        p1.value = p2.value = ''; msg.textContent = tr('Hash calculé.'); dessiner();
+      } catch (e) { msg.textContent = e.message; }
+    } }, tr('Calculer le hash')), msg));
+}
+
+function secrets(f) {
+  const champs = ['admin_totp', 'ad_password', 'oidc_client_secret', 'ha_jeton', 'update_token'];
+  const ins = {};
+  for (const c of champs) {
+    ins[c] = el('input', { type: 'password', value: SECRETS[c] || '', autocomplete: 'off' });
+    ins[c].addEventListener('input', () => { if (ins[c].value) SECRETS[c] = ins[c].value; else delete SECRETS[c]; });
+    f.append(el('div', { class: 'f' }, el('label', {}, el('code', { text: c })), ins[c]));
+  }
+  f.append(el('div', { class: 'f' }, el('label', {}, el('code', { text: 'chap' }), ' (' + tr('référence') + ' → ' + tr('valeur') + ')'), dico(SECRETS.chap, {})));
+  f.append(el('div', { class: 'f' }, el('label', {}, el('code', { text: 'user_passwords' }), ' (' + tr('utilisateur') + ' → ' + tr('Mot de passe') + ')'), dico(SECRETS.user_passwords, {})));
+  const pp = el('input', { type: 'password', autocomplete: 'new-password' });
+  const msg = el('span');
+  f.append(el('div', { class: 'f' }, el('label', {}, tr('Phrase de passe')), pp),
+    el('div', { class: 'row' },
+      el('button', { class: 'pri', onclick: async () => {
+        try {
+          const s = Object.assign({}, SECRETS);
+          if (!Object.keys(s.chap).length) delete s.chap;
+          if (!Object.keys(s.user_passwords).length) delete s.user_passwords;
+          DOC.secrets = (await api('/api/encrypt', { secrets: s, passphrase: pp.value })).secrets;
+          msg.textContent = tr('Secrets chiffrés dans le fichier.'); change();
+        } catch (e) { msg.textContent = e.message; }
+      } }, tr('Chiffrer dans le fichier')),
+      el('button', { onclick: async () => {
+        try {
+          const r = await api('/api/decrypt', { secrets: DOC.secrets, passphrase: pp.value });
+          SECRETS = Object.assign({ chap: {}, user_passwords: {} }, r.secrets); dessiner();
+        } catch (e) { msg.textContent = e.message; }
+      } }, tr('Déchiffrer')),
+      el('button', { class: 'dan', onclick: () => { delete DOC.secrets; SECRETS = { chap: {}, user_passwords: {} }; dessiner(); change(); } }, tr('Retirer les secrets')), msg),
+    el('div', { class: 'note warn', text: DOC.secrets ? 'secrets : ' + DOC.secrets.cipher + ' / ' + DOC.secrets.kdf : tr('non défini') }));
+}
+
+function nettoie(d) { return JSON.parse(JSON.stringify(d)); }
+async function verifier() {
+  try {
+    const r = await api('/api/yaml', { doc: nettoie(DOC) });
+    document.getElementById('apercu').textContent = r.text;
+    const ul = document.getElementById('errs'); ul.innerHTML = '';
+    r.errors.forEach((e) => ul.append(el('li', { text: e })));
+    document.getElementById('etat').replaceChildren(r.errors.length ? el('span', { class: 'pill err', text: r.errors.length + ' ' + tr('erreurs') }) : el('span', { class: 'pill ok', text: tr('valide') }));
+    return r;
+  } catch (e) { document.getElementById('errs').replaceChildren(el('li', { text: e.message })); return null; }
+}
+function telecharger(nom, texte, type) {
+  const a = el('a', { href: URL.createObjectURL(new Blob([texte], { type })), download: nom });
+  document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function nouveau() { DOC = { format: 'kstore-config', version: 1, system: {}, network: { management: { mode: 'dhcp' } } }; SECRETS = { chap: {}, user_passwords: {} }; NOMFICHIER = 'kstore-config.yaml'; dessiner(); change(); }
+
+document.getElementById('b-new').onclick = nouveau;
+document.getElementById('b-open').addEventListener('change', async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = await api('/api/parse', { text: await f.text() });
+  if (!r.doc) { document.getElementById('errs').replaceChildren(el('li', { text: r.errors.join(' ; ') })); return; }
+  DOC = r.doc; NOMFICHIER = f.name.replace(/\.json$/, '.yaml'); SECRETS = { chap: {}, user_passwords: {} }; e.target.value = ''; dessiner(); change();
+});
+document.getElementById('b-save').onclick = async () => { const r = await verifier(); if (r) telecharger(NOMFICHIER, r.text, 'application/yaml'); };
+document.getElementById('b-json').onclick = () => telecharger(NOMFICHIER.replace(/\.ya?ml$/, '.json'), JSON.stringify(nettoie(DOC), null, 1) + '\n', 'application/json');
+document.getElementById('b-quit').onclick = async () => { await api('/api/quit').catch(() => null); document.body.innerHTML = '<p style="padding:30px">' + tr('Fichier fermé : vous pouvez fermer cet onglet.') + '</p>'; };
+const ls = document.getElementById('lang'); ls.value = LANG;
+ls.addEventListener('change', () => { LANG = ls.value; document.documentElement.lang = LANG; document.querySelectorAll('[data-t]').forEach((x) => { x.textContent = tr(x.dataset.t); }); dessiner(); });
+(async () => {
+  SCHEMA = await api('/api/schema');
+  document.querySelectorAll('[data-t]').forEach((x) => { x.textContent = tr(x.dataset.t); });
+  nouveau();
+})();
+</script>
+</body>
+</html>

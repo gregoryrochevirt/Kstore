@@ -71,10 +71,21 @@
     const opts = [['browseable', 'Visible dans le voisinage réseau', ''], ['read_only', 'Lecture seule', 'Personne ne peut écrire, quels que soient les droits.'],
       ['abe', 'Énumération selon les droits (ABE)', 'Chacun ne voit que les dossiers auxquels il a accès.'],
       ['shadow_copy', 'Versions précédentes', 'Expose les snapshots du volume dans l\'onglet « Versions précédentes » de Windows.'],
-      ['recycle', 'Corbeille (.recycle)', ''], ['audit', 'Audit des accès (full_audit)', 'Journalise ouvertures, écritures et suppressions.'],
+      ['recycle', 'Corbeille (.corbeille)', 'Les fichiers supprimés par le réseau vont dans .corbeille/<utilisateur> à la racine du partage, au lieu d\'être effacés.'], ['audit', 'Audit des accès (full_audit)', 'Journalise ouvertures, écritures et suppressions.'],
       ['guest_ok', 'Accès invité', 'Accès sans mot de passe : à éviter.']];
     const opt = {};
     const optEls = opts.map(([k, l, hint]) => { const c = K.check(l, !!s[k], {}, hint || null); opt[k] = c.input; return c.el; });
+    // corbeille : rétention (purge quotidienne), exclusions, taille maximale
+    const recDays = K.input({ type: 'number', min: 0, max: 3650, value: s.recycle_days ?? 30, 'aria-label': 'rétention en jours' });
+    const recExcl = K.input({ value: (s.recycle_exclude ?? ['*.tmp', '~$*', '.~lock.*', '*.swp']).join(', '), spellcheck: 'false' });
+    const recExclDir = K.input({ value: (s.recycle_exclude_dir || []).join(', '), spellcheck: 'false' });
+    const recMax = K.input({ type: 'number', min: 0, max: 1048576, value: s.recycle_maxsize_mib || 0, 'aria-label': 'taille maximale en Mio' });
+    const recBox = h('div', { class: 'form' }, K.row(K.field('Rétention (jours)', recDays, '0 = jamais purgée ; purge chaque nuit des fichiers supprimés depuis plus longtemps.'),
+      K.field('Taille maximale (Mio)', recMax, 'Fichiers plus gros supprimés directement ; 0 = sans limite.')),
+    K.row(K.field('Fichiers exclus', recExcl, 'Motifs séparés par des virgules (* et ?), supprimés directement.'),
+      K.field('Dossiers exclus', recExclDir, 'Motifs de dossiers dont les fichiers ne passent pas par la corbeille.')));
+    const syncRec = () => { recBox.hidden = !opt.recycle.checked; };
+    opt.recycle.addEventListener('change', syncRec); syncRec();
     const snapWarn = h('div');
     const syncSnap = () => K.clear(snapWarn).append(opt.shadow_copy.checked && !(desired.snapshot_policies || []).some((p) => p.volume === vol.value)
       ? K.note('Aucune politique de snapshots sur ce volume : « Versions précédentes » restera vide.', 'warn') : '');
@@ -83,17 +94,27 @@
       K.field('Commentaire', comment, 'facultatif')),
     K.row(K.field('Volume', vol), K.field('Sous-dossier', sub, 'vide = racine du volume ; créé s\'il n\'existe pas')));
     const nodeAcl = K.form(K.field('Droits (ACL)', acl, 'Groupes AD (ex. EXEMPLE\\dl-stockage-rw) ou comptes locaux. Les droits sont posés sur le dossier, pas seulement sur le partage.'), aclNote);
-    const nodeOpt = K.form(h('div', { class: 'checks-col' }, optEls.slice(0, 3)), snapWarn, K.advanced('Options avancées', optEls.slice(3)));
+    const nodeOpt = K.form(h('div', { class: 'checks-col' }, optEls.slice(0, 3)), snapWarn, K.advanced('Options avancées', optEls.slice(3, 5), recBox, optEls.slice(5)));
+    const motifs = (inp) => K.lines(inp.value);
     const build = () => {
       const n = { name: name.value.trim(), volume: vol.value, subpath: sub.value.trim(), comment: comment.value, acl: acl.val() };
       for (const [k] of opts) n[k] = opt[k].checked;
+      n.recycle_days = parseInt(recDays.value, 10) || 0;
+      n.recycle_exclude = motifs(recExcl);
+      n.recycle_exclude_dir = motifs(recExclDir);
+      n.recycle_maxsize_mib = parseInt(recMax.value, 10) || 0;
       return n;
     };
     return [
       { title: 'Emplacement', lead: 'Nom du partage et dossier publié.', render: () => nodeLoc,
         collect: (c, back) => { if (back) return; if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(name.value.trim())) return 'Nom du partage : lettres, chiffres, point, tiret, souligné.'; } },
       { title: 'Droits', lead: 'Qui peut accéder au partage et avec quel droit.', render: () => nodeAcl },
-      { title: 'Options', lead: 'Les réglages courants sont proposés ; le reste est replié.', render: () => nodeOpt },
+      { title: 'Options', lead: 'Les réglages courants sont proposés ; le reste est replié.', render: () => nodeOpt,
+        collect: (c, back) => {
+          if (back || !opt.recycle.checked) return;
+          const bad = [...motifs(recExcl), ...motifs(recExclDir)].find((m) => !/^[A-Za-z0-9*?._~$#@+-]{1,64}$/.test(m));
+          if (bad) return K.t('Motif « {m} » : lettres, chiffres et * ? . _ ~ $ # @ + - seulement.', { m: bad });
+        } },
       { title: 'Récapitulatif', lead: 'Le partage est ajouté aux changements en attente ; rien n\'est appliqué avant l\'aperçu du plan.', render: (c) => {
         const n = c.result = build();
         return K.summary([['Type', K.pill('Partage SMB', 'acc', 'share-2')], ['Nom', h('code', {}, '\\\\' + host() + '\\' + n.name)], ['Dossier', h('code', {}, pathOf(n))],
@@ -303,7 +324,11 @@
                 K.dsection('Droits (ACL)', 'shield-check', (s.acl || []).length ? (s.acl || []).map((a) => K.rel(a.kind === 'user' ? 'user' : 'users', a.principal,
                   (a.kind === 'user' ? 'utilisateur' : 'groupe') + ' · ' + PERM[a.perm])) : K.note('Aucune entrée : personne n\'a accès.', 'warn')),
                 K.dsection('Options', 'sliders-horizontal', h('div', { class: 'btn-row' }, opts.map(([k, l]) => K.pill(l, s[k] ? (k === 'guest_ok' ? 'warn' : 'ok') : 'off', s[k] ? 'check' : 'minus'))),
-                  noPol ? K.note('Aucune politique de snapshots sur ce volume : « Versions précédentes » restera vide.', 'warn') : null)],
+                  noPol ? K.note('Aucune politique de snapshots sur ce volume : « Versions précédentes » restera vide.', 'warn') : null),
+                s.recycle ? K.dsection('Corbeille', 'archive', K.kv([['Dossier', h('code', {}, pathOf(s) + '/.corbeille/<utilisateur>')],
+                  ['Rétention', s.recycle_days ? K.plural(s.recycle_days, 'jour') : K.t('jamais purgée')],
+                  ['Fichiers exclus', (s.recycle_exclude || []).join(', ') || '—'], ['Dossiers exclus', (s.recycle_exclude_dir || []).join(', ') || '—'],
+                  ['Taille maximale', s.recycle_maxsize_mib ? K.bytes(s.recycle_maxsize_mib * 1048576) : K.t('sans limite')]])) : null],
               actions: op && !s._deleted ? [K.btn('Modifier', () => editSmb(desired, s), '', {}, 'pencil'), K.btn('Supprimer', () => del('smb', s), 'btn-danger', {}, 'trash-2')] : null };
           }
           const e = it, st = nfsStatus(e), on = !!actifs[pathOf(e)];

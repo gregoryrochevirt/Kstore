@@ -352,7 +352,18 @@ def filtre(desired: DesiredState, held: set[str], maitre: bool) -> DesiredState:
         'nvme_subsystems': [x for x in desired.nvme_subsystems
                             if (x.namespaces and all(ok(n.volume) for n in x.namespaces)) or (not x.namespaces and maitre)],
         'quotas': [q for q in desired.quotas if q.volume in noms],
-        'snapshot_policies': [p for p in desired.snapshot_policies if p.volume in noms]})
+        'user_quotas': [q for q in desired.user_quotas if q.volume in noms],
+        'storage_jobs': [j for j in desired.storage_jobs
+                         if (j.target in zps_ok) or (maitre and j.target in {r.name for r in desired.raids})],
+        'snapshot_policies': [p for p in desired.snapshot_policies if p.volume in noms],
+        # passerelle S3 et réception de réplications : un seul service, sur le porteur de la configuration (buckets
+        # des volumes qu'il sert) ; réplications sortantes : avec leur volume
+        's3': desired.s3.model_copy(update={'buckets': [b for b in desired.s3.buckets if b.volume in noms]})
+        if desired.s3 and maitre else None,
+        'replications': [r for r in desired.replications if r.volume in noms],
+        'repl_recv': desired.repl_recv if maitre and desired.repl_recv and (
+            not desired.repl_recv.volume or desired.repl_recv.volume in noms) and (
+            not desired.repl_recv.zpool or desired.repl_recv.zpool in zps_ok) else None})
 
 
 def part_locale(desired: DesiredState, held: set[str] | None = None) -> DesiredState:
@@ -439,6 +450,19 @@ def _valider(c: dict) -> dict:
     if not re.fullmatch(BYID, disk) or not os.path.exists(disk):
         raise PlanError('disque de données : chemin /dev/disk/by-id/ existant attendu')
     out['disk'] = disk
+    # agrégation (usage ha) : les LUN iSCSI des membres de cette tête complètent le disque local de « kha »
+    # (kstore/agent/agregat.py) ; actif / passif seulement
+    from . import agregat
+    extra = agregat.disques_ha()
+    if extra:
+        if (c.get('mode') or 'ap') != 'ap':
+            raise PlanError('agrégat : haute disponibilité actif / passif seulement (2 têtes, chacune avec ses membres)')
+        for d in extra:
+            if not os.path.exists(d):
+                raise PlanError(f'LUN de membre {d} absente : membre injoignable ?')
+            if os.path.realpath(d) == os.path.realpath(disk):
+                raise PlanError('le disque local est déjà une LUN de membre')
+        out['disk_extra'] = extra
     out['port_drbd'] = int(c.get('port_drbd', 7789))
     out['port_ha'] = int(c.get('port_ha', 7795))
     for k in ('port_drbd', 'port_ha'):
@@ -523,6 +547,118 @@ def _valider_aa(c: dict, out: dict) -> dict:
     return aa
 
 
+# --------------------------------------------------------------------------------------------- réglages DRBD
+# Réglages de performance de la réplication (drbd.conf(5), DRBD 8.4), persistants et communs au cluster : fichier
+# /etc/kstore/drbd-reglages.json écrit sur le nœud qui porte la configuration, recopié sur le pair avec l'état désiré
+# (_bundle) et repris dans chaque fichier de ressource (_res_text) puis appliqués à chaud (drbdadm adjust).
+# Valeurs par défaut (2026-12-23) : celles qui ont fait passer une resynchronisation réelle de 41 à 95-107 Mo/s
+# (max-buffers / max-epoch-size 8000, c-fill-target 40M) ; le reste reprend l'ancien gabarit (c-plan-ahead 20,
+# c-min-rate 50M, c-max-rate 2000M).
+DRBD_REGLAGES = '/etc/kstore/drbd-reglages.json'
+# clé : (minimum, maximum, défaut, unité dans le fichier DRBD, section) — bornes de drbd.conf(5) 8.4
+DRBD_CHAMPS = {
+    'resync_rate_mib': (1, 4096, 100, 'M', 'disk', 'resync-rate'),          # débit de départ (régulateur actif)
+    'c_plan_ahead': (0, 300, 20, '', 'disk', 'c-plan-ahead'),               # 1/10 s ; 0 = débit fixe resync-rate
+    'c_fill_target_mib': (0, 488, 40, 'M', 'disk', 'c-fill-target'),       # données en vol visées
+    'c_min_rate_mib': (0, 4096, 50, 'M', 'disk', 'c-min-rate'),            # plancher sous charge applicative
+    'c_max_rate_mib': (1, 4096, 2000, 'M', 'disk', 'c-max-rate'),          # plafond de la resynchronisation
+    'max_buffers': (32, 131072, 8000, '', 'net', 'max-buffers'),          # tampons de réception (pages de 4 Kio)
+    'max_epoch_size': (1, 20000, 8000, '', 'net', 'max-epoch-size'),      # écritures entre deux barrières
+    'sndbuf_kib': (0, 10240, 0, 'k', 'net', 'sndbuf-size'),               # 0 = réglage automatique du noyau
+    'rcvbuf_kib': (0, 10240, 0, 'k', 'net', 'rcvbuf-size'),
+}
+
+
+def drbd_defauts() -> dict:
+    return {k: v[2] for k, v in DRBD_CHAMPS.items()}
+
+
+def drbd_valider(d: dict) -> dict:
+    if not isinstance(d, dict):
+        raise PlanError('réglages DRBD : objet attendu')
+    inconnus = set(d) - set(DRBD_CHAMPS)
+    if inconnus:
+        raise PlanError(f'réglages DRBD inconnus : {", ".join(sorted(inconnus))}')
+    out = drbd_defauts()
+    for k, v in d.items():
+        mini, maxi = DRBD_CHAMPS[k][:2]
+        if isinstance(v, bool) or not isinstance(v, int) or not mini <= v <= maxi:
+            raise PlanError(f'{DRBD_CHAMPS[k][5]} : entier de {mini} à {maxi} attendu')
+        out[k] = v
+    if out['c_min_rate_mib'] > out['c_max_rate_mib']:
+        raise PlanError('c-min-rate supérieur à c-max-rate')
+    if out['resync_rate_mib'] > out['c_max_rate_mib']:
+        raise PlanError('resync-rate supérieur à c-max-rate')
+    return out
+
+
+def drbd_reglages() -> dict:
+    raw = read(DRBD_REGLAGES)
+    if not raw:
+        return drbd_defauts()
+    try:
+        return drbd_valider(json.loads(raw))
+    except (ValueError, PlanError) as e:
+        log(f'réglages DRBD illisibles ({e}) : valeurs par défaut')
+        return drbd_defauts()
+
+
+def _drbd_opts(section: str, g: dict | None = None) -> str:
+    g = g or drbd_reglages()
+    # tampons TCP à 0 : réglage automatique du noyau, option omise (défaut DRBD)
+    return ''.join(f' {nom} {g[k]}{u};' for k, (_, _, _, u, sec, nom) in DRBD_CHAMPS.items()
+                   if sec == section and not (u == 'k' and g[k] == 0))
+
+
+def drbd_set(reglages: dict, actor: str) -> dict:
+    """Enregistre les réglages (nœud qui porte la configuration), régénère les ressources et les applique à chaud ;
+    le pair les reçoit avec l'état désiré et les applique à son tour."""
+    c = conf()
+    if not c:
+        raise PlanError('haute disponibilité non configurée')
+    if not porteur():
+        raise PlanError('régler la réplication sur le nœud qui porte la configuration (actif, ou détenteur de la '
+                        'ressource A) : elle est recopiée sur le pair')
+    g = drbd_valider(reglages)
+    avant = drbd_reglages()
+    write_atomic(DRBD_REGLAGES, json.dumps(g, indent=1, sort_keys=True), 0o644)
+    _drbd_reappliquer(c)
+    diff = ', '.join(f'{DRBD_CHAMPS[k][5]} {avant[k]} → {g[k]}' for k in g if g[k] != avant[k])
+    log(f'haute disponibilité : réglages DRBD modifiés par {actor} : {diff or "inchangés"}')
+    return {'reglages': g, 'actuels': drbd_actuels()}
+
+
+def _drbd_reappliquer(c: dict):
+    key = (read(KEY, '') or '').strip()
+    if not key:
+        return
+    for r in ressources(c):
+        write_atomic(res_file(r), _res_text(c, key, r), 0o600)
+        if drbd(r).get('up'):
+            p = run(['drbdadm', 'adjust', r], check=False)
+            if p.returncode != 0:
+                log(f'drbdadm adjust {r} : {(p.stderr or p.stdout).strip()[:300]}')
+
+
+def drbd_actuels() -> dict:
+    """Valeurs en service relevées par drbdsetup show (ce que DRBD applique vraiment), par ressource."""
+    out = {}
+    c = conf()
+    for r in ressources(c) if c else []:
+        p = run(['drbdsetup', 'show', r], check=False, quiet=True)
+        vals = {}
+        for k, (_, _, _, _, _, nom) in DRBD_CHAMPS.items():
+            m = re.search(rf'^\s*{re.escape(nom)}\s+([^;\s]+)', p.stdout or '', re.M)
+            vals[k] = m.group(1) if m else None
+        out[r] = vals
+    return out
+
+
+def drbd_info() -> dict:
+    return {'reglages': drbd_reglages(), 'defauts': drbd_defauts(), 'actuels': drbd_actuels(),
+            'bornes': {k: [v[0], v[1]] for k, v in DRBD_CHAMPS.items()}, 'enregistre': os.path.exists(DRBD_REGLAGES)}
+
+
 def _res_text(c: dict, key: str, r: str = RES) -> str:
     # nœuds DRBD 8.4 : nom = nom d'hôte réel (uname -n) ; le pair est déclaré par son nom kstore et son IP
     if mode(c) == 'n3':     # 3 nœuds : nom d'hôte = nom du nœud (vérifié à la création)
@@ -535,10 +671,12 @@ def _res_text(c: dict, key: str, r: str = RES) -> str:
             f'resource {r} {{\n'
             # ping-int 3 s / ping-timeout 1 s : DRBD constate la perte du pair en ~4 s, avant le délai de 10 s du démon
             f'  net {{ protocol C; cram-hmac-alg sha256; shared-secret "{key}"; ping-int 3; ping-timeout 10;\n'
-            f'        after-sb-0pri discard-zero-changes; after-sb-1pri discard-secondary; after-sb-2pri disconnect; }}\n'
+            f'        after-sb-0pri discard-zero-changes; after-sb-1pri discard-secondary; after-sb-2pri disconnect;\n'
+            f'       {_drbd_opts("net")} }}\n'
             # resynchronisation : régulateur dynamique de DRBD (c-plan-ahead) avec des plafonds adaptés aux liens
-            # 1-25 GbE (défaut 8.4 : quelques Mo/s, 3 h pour 30 Go mesurées sur le banc le 2026-12-19)
-            f'  disk {{ on-io-error detach; c-plan-ahead 20; c-fill-target 10M; c-min-rate 50M; c-max-rate 2000M;'
+            # 1-25 GbE (défaut 8.4 : quelques Mo/s, 3 h pour 30 Go mesurées sur le banc le 2026-12-19) ; valeurs
+            # réglables dans la page Haute disponibilité (drbd_set)
+            f'  disk {{ on-io-error detach;{_drbd_opts("disk")}'
             # actif / actif : à la perte du pair, l'actif gèle les écritures de la ressource et demande au témoin s'il
             # est isolé (kstore.fence). Sans ce gel, un nœud isolé acquittait ~10 s d'écritures perdues ensuite
             # (banc 2026-12-20, essai 4 : « Split-Brain detected, 1 primaries, automatically solved »).
@@ -652,7 +790,8 @@ def setup(params: dict, confirm: list[str], actor: str) -> dict:
         d = _rc(c, r)['disk']
         if d not in confirm:
             raise PlanError(f'confirmation requise (saisir le chemin du disque, il sera effacé) : {d}')
-        _disque_libre(d)
+        for x in _disques_res(c, r):
+            _disque_libre(x)
     log(f'haute disponibilité : création ({mode}, {"actif / actif" if len(rs) == 2 else "actif / passif"}) du nœud '
         f'{c["node"]} du cluster {c["cluster"]} par {actor}')
     os.makedirs('/etc/kstore', exist_ok=True)
@@ -848,12 +987,19 @@ def _setup_n3(params: dict, confirm: list[str], actor: str) -> dict:
     return res
 
 
+def _disques_res(c: dict, r: str) -> list[str]:
+    """Disques du groupe local d'une ressource : le disque choisi, plus les LUN des membres d'un agrégat (kha)."""
+    return [_rc(c, r)['disk']] + (list(c.get('disk_extra') or []) if r == RES else [])
+
+
 def _creer_ressource(c: dict, key: str, r: str):
-    """Disque effacé → groupe local « <r>-<cluster> » (LV drbd, tout le disque) → ressource DRBD r montée."""
-    d, vg = _rc(c, r)['disk'], _local_vg(c, r)
-    run(['wipefs', '-a', d])
-    run(['pvcreate', '-y', d])
-    run(['vgcreate', '--addtag', 'kstore-ha', vg, d])
+    """Disque(s) effacé(s) → groupe local « <r>-<cluster> » (LV drbd, tout le groupe) → ressource DRBD r montée.
+    Agrégat : le LV est linéaire sur le disque local puis les LUN des membres (capacité = somme)."""
+    ds, vg = _disques_res(c, r), _local_vg(c, r)
+    for d in ds:
+        run(['wipefs', '-a', d])
+        run(['pvcreate', '-y', d])
+    run(['vgcreate', '--addtag', 'kstore-ha', vg, *ds])
     run(['lvcreate', '-y', '-W', 'y', '-l', '100%FREE', '-n', 'drbd', vg])
     write_atomic(res_file(r), _res_text(c, key, r), 0o600)
     run(['drbdadm', 'create-md', '--force', r], input='yes\n')
@@ -916,7 +1062,12 @@ def reseau(params: dict, actor: str) -> dict:
         if params.get(k) not in (None, ''):
             base[k] = params[k]
     from . import network
-    mgmt_ip = c['mgmt_ip'] if base['mgmt_iface'] == c['mgmt_iface'] else ''
+    # même interface de management : on garde son adresse si elle y est toujours ; sinon (adresse changée dans la
+    # page Réseau, ex. passage sur un autre VLAN de management) on prend l'adresse actuelle de l'interface
+    mgmt_ip = str(params.get('mgmt_ip') or '')
+    if not mgmt_ip and base['mgmt_iface'] == c['mgmt_iface'] and c['mgmt_ip'] in [
+            str(ipaddress.ip_interface(a).ip) for a in _adresses(c['mgmt_iface'])]:
+        mgmt_ip = c['mgmt_ip']
     for cle, role, champ in (('vlan_mgmt', 'mgmt', 'mgmt_iface'), ('vlan', 'storage', 'iface')):
         v = params.get(cle)
         if not v:
@@ -1249,6 +1400,8 @@ def status() -> dict:
             'drbd': drbd(), 'vip': f'{c["vip"]}/{c["prefix"]}', 'vip_here': vip, 'iface': c['iface'], 'mgmt_iface': c['mgmt_iface'],
             'local_ip': c['local_ip'], 'peer_ip': c['peer_ip'], 'peer_mgmt': c['peer_mgmt'], 'mgmt_ip': c['mgmt_ip'],
             'disk': c['disk'], 'port_drbd': c['port_drbd'], 'port_ha': c['port_ha'], 'vgs': sorted(ha_vgs()),
+            # agrégation : LUN des membres dans le groupe local de « kha », et tous connectés (None sans agrégat)
+            'disk_extra': list(c.get('disk_extra') or []), 'agregat_ok': _agregat_ok(c),
             'state_hash': state_hash(),
             # pour le schéma de la page HA (adresse de stockage du nœud, carte de réplication) — 2026-12-20
             'st_ip': (_adresses(c['iface']) or _conf_adresses(c['iface']) or [''])[0], 'rep_iface': rep,
@@ -1258,7 +1411,42 @@ def status() -> dict:
             'liens': {'mgmt': _lien(c['mgmt_iface']), 'st': _lien(c['iface']), 'rep': _lien(rep)},
             # toutes les interfaces par rôle (page Réseau) : une 2e carte de réplication, de stockage ou de management
             # apparaît sur le schéma (2026-12-20)
-            'roles': _roles(), 'mode': mode(c), **(_status_aa(c, st) if mode(c) == 'aa' else {})}
+            'roles': _roles(), 'mode': mode(c), **_maint_status(st), **(_status_aa(c, st) if mode(c) == 'aa' else {})}
+
+
+def _maint_status(st: dict) -> dict:
+    """Maintenance « coupée » (demande du 2026-12-24) : réplication DRBD et lien HA de CE nœud coupés
+    volontairement ; nœuds du cluster vus en maintenance coupée par ce nœud (aucune décision sur eux, aucune alerte).
+    Point d'accroche des alertes (lot B) : ne pas signaler « réplication déconnectée » quand coupe_repl est vrai ici
+    ou quand pairs_coupes n'est pas vide."""
+    return {'coupe_repl': bool(st.get('coupe_repl')), 'coupe_lien': bool(st.get('coupe_lien')),
+            'pairs_coupes': list(st.get('pairs_coupes') or []), 'arret': bool(st.get('arret')),
+            'gen_entree': st.get('gen_entree') or {}}
+
+
+def _agregat_ok(c: dict) -> bool | None:
+    if not c.get('disk_extra'):
+        return None
+    from . import agregat
+    return agregat.membres_ok()
+
+
+def attacher(actor: str = '?') -> dict:
+    """Agrégat : la copie locale de « kha » a été détachée (I/O en échec d'un membre perdu, on-io-error detach) ;
+    une fois tous les membres revenus, le disque est rattaché et DRBD resynchronise les blocs modifiés depuis le pair.
+    Sans effet si la copie n'est pas « Diskless » ; refusé tant qu'un membre manque."""
+    c = conf()
+    if not c:
+        raise PlanError('haute disponibilité non configurée')
+    d = drbd()
+    if d.get('disk') != 'Diskless':
+        return {'attached': False, 'disk': d.get('disk')}
+    if c.get('disk_extra') and not _agregat_ok(c):
+        raise PlanError('membre d\'agrégat encore injoignable : rattachement impossible')
+    log(f'haute disponibilité : copie locale rattachée par {actor}')
+    run(['vgchange', '-ay', _local_vg(c)], check=False)
+    run(['drbdadm', 'attach', RES])
+    return {'attached': True, 'disk': drbd().get('disk')}
 
 
 def _status_n3(c: dict, st: dict) -> dict:
@@ -1276,7 +1464,8 @@ def _status_n3(c: dict, st: dict) -> dict:
            'st_ip': (_adresses(c['iface']) or _conf_adresses(c['iface']) or [''])[0], 'rep_iface': rep,
            'rep_membres': next((list(e.get('interfaces') or []) for e in _conf_reseau() if e.get('name') == rep), []),
            'mgmt_net': _reseau_mgmt(c), 'rep_net': _reseau_rep(c, rep),
-           'liens': {'mgmt': _lien(c['mgmt_iface']), 'st': _lien(c['iface']), 'rep': _lien(rep)}, 'roles': _roles()}
+           'liens': {'mgmt': _lien(c['mgmt_iface']), 'st': _lien(c['iface']), 'rep': _lien(rep)}, 'roles': _roles(),
+           **_maint_status(st)}
     rs = {}
     for r in ressources(c):
         x = res_state(r)
@@ -1417,7 +1606,15 @@ def _bundle() -> dict:
     if d.get('mode') == 'ad' and d.get('ha') and os.path.exists(identity.ODJ):
         # jonction AD du cluster : même compte machine sur le pair (blob de jonction hors ligne, secret machine)
         ad = {'directory': d, 'odj': read(identity.ODJ) or ''}
-    return {'applied': read(engine.APPLIED) or '', 'secrets': sec, 'passdb': passdb, 'ad': ad}
+    from . import alertes
+    # alertes par e-mail : clé machine et secrets chiffrés (mot de passe SMTP, jeton OAuth) identiques sur le pair
+    b = {'applied': read(engine.APPLIED) or '', 'secrets': sec, 'passdb': passdb, 'ad': ad,
+         'alertes': alertes.bundle()}
+    if os.path.exists(DRBD_REGLAGES):
+        # réglages DRBD communs au cluster ; clé absente tant qu'ils n'ont jamais été modifiés (même empreinte que les
+        # versions précédentes : pas de recopie en boucle pendant une mise à jour nœud par nœud)
+        b['drbd'] = drbd_reglages()
+    return b
 
 
 def state_hash() -> str:
@@ -1446,6 +1643,14 @@ def store_state(b: dict) -> dict:
             system.syslog_sync(recu)
         except Exception as e:
             log(f'syslog distant : {e}')
+        try:                    # rapport programmé par e-mail : chaque nœud envoie le sien
+            from . import alertes
+            alertes.sync(recu)
+        except Exception as e:
+            log(f'rapport par e-mail : {e}')
+    if 'alertes' in b:          # pair d'une version sans alertes : rien n'est touché
+        from . import alertes
+        alertes.recevoir(b.get('alertes'))
     recus = b.get('secrets') or {}
     for k, v in recus.items():
         if not re.fullmatch(r'[A-Za-z0-9._-]{1,128}', k):
@@ -1465,6 +1670,15 @@ def store_state(b: dict) -> dict:
         os.chmod(tmp, 0o600)
         os.replace(tmp, PASSDB)
     _recevoir_ad(b)
+    if isinstance(b.get('drbd'), dict):
+        g = drbd_valider(b['drbd'])
+        if not os.path.exists(DRBD_REGLAGES) or g != drbd_reglages():
+            write_atomic(DRBD_REGLAGES, json.dumps(g, indent=1, sort_keys=True), 0o644)
+            try:
+                _drbd_reappliquer(conf())
+                log('haute disponibilité : réglages DRBD reçus du pair et appliqués')
+            except Exception as e:
+                log(f'haute disponibilité : réglages DRBD reçus, application : {e}')
     out = {'hash': state_hash()}
     if multi() and applied and detenues():
         # actif / actif : ce nœud sert la ressource B ; il applique tout de suite sa part du nouvel état
@@ -1611,6 +1825,7 @@ def promote(auto: bool = False, force: bool = False, actor: str = '?', res: str 
     if multi():
         return _promote_aa(res, auto, force, actor)
     st = state()
+    _refus_coupe(st)
     if st['maintenance'] and not force:
         raise PlanError('nœud en maintenance : en sortir d\'abord')
     d = drbd()
@@ -1655,6 +1870,7 @@ def _promote_aa(r: str | None, auto: bool, force: bool, actor: str) -> dict:
     if r not in ressources():
         raise PlanError('ressource : ' + ' ou '.join(ressources()))
     st = state()
+    _refus_coupe(st)
     if st['maintenance'] and not force:
         raise PlanError('nœud en maintenance : en sortir d\'abord')
     d = drbd(r)
@@ -1779,7 +1995,10 @@ def reconnect(res: str | None = None, discard: bool = False, actor: str = '?') -
     """Reprise de la réplication. discard : ce nœud ne sert pas la ressource et le pair la sert ; en cas de split-brain
     à la reconnexion, la copie locale est écartée (« --discard-my-data » n'agit que si DRBD détecte un split-brain).
     Cas du banc 2026-12-20 07:58 : arrêt brutal des deux nœuds, 01a redémarre seul et reprend A et B (copies à jour
-    selon le témoin) ; 01b revenu, ses anciennes A (Primary au moment de l'arrêt) divergent → StandAlone sans fin."""
+    selon le témoin) ; 01b revenu, ses anciennes A (Primary au moment de l'arrêt) divergent → StandAlone sans fin.
+    Nœud en maintenance, réplication coupée volontairement (coupe_repl) : rien, la sortie de maintenance la reprend."""
+    if state().get('coupe_repl'):
+        return drbd(res or RES)
     for r in [res] if res else ressources():
         if discard and drbd(r).get('role') != 'Primary':
             log(f'haute disponibilité : réplication de {r} reprise par {actor}, copie locale écartée en cas de divergence')
@@ -1796,11 +2015,141 @@ def set_maintenance(on: bool, actor: str = '?') -> dict:
     st = state()
     if on and st['role'] == 'active' and not multi():
         raise PlanError('nœud actif : basculer d\'abord (« mettre en maintenance » depuis l\'interface le fait)')
+    if not on and (st.get('coupe_repl') or st.get('coupe_lien')):
+        raise PlanError('réplication ou lien HA encore coupés : la sortie de maintenance les rétablit d\'abord '
+                        '(« Sortir de maintenance »)')
     log(f'haute disponibilité : maintenance {"activée" if on else "levée"} par {actor}')
-    _save_state(maintenance=on)
+    _save_state(maintenance=on, **({} if on else {'arret': False, 'gen_entree': {}}))
     if not on:
         reconnect()
     return status()
+
+
+# --------------------------------------------------------------------------------------------- maintenance coupée
+# Demande du 2026-12-24 : « pour le mode maintenance il faut que la syn soit coupé proprement et aussi le lien
+# ha, puis a la sortie en premier remettre le lien ha, faire la synchro, puis quand tout et fini activer le node ».
+# Le démon kstore-ha enchaîne les étapes ; ici, les gestes root et l'état persistant (survit au redémarrage).
+def _refus_coupe(st: dict):
+    if st.get('coupe_repl') or st.get('coupe_lien'):
+        raise PlanError('nœud en maintenance, réplication et lien HA coupés : « Sortir de maintenance » d\'abord '
+                        '(sa copie n\'est pas à jour)')
+
+
+def coupure(repl: bool | None = None, lien: bool | None = None, actor: str = '?') -> dict:
+    """repl=True : coupe proprement la réplication de ce nœud en maintenance (DRBD Secondary partout, « drbdadm
+    disconnect » : le pair voit une fermeture propre et continue seul). repl=False : la reprend (« adjust » +
+    « connect » : resynchronisation, ce nœud SyncTarget). lien : marque le lien HA coupé / rétabli (le démon cesse
+    d'émettre et ignore les battements tant qu'il est coupé). L'état est gardé sur disque : après un redémarrage,
+    startup() attache les disques sans connecter la réplication."""
+    from . import engine
+    if not enabled():
+        raise PlanError('haute disponibilité non configurée')
+    st = state()
+    if repl is True:
+        if not st['maintenance']:
+            raise PlanError('réservé à un nœud en maintenance')
+        tenues = detenues()
+        if tenues:
+            raise PlanError(f'ce nœud sert encore {", ".join(sorted(tenues))} : la bascule doit se terminer d\'abord')
+        gen = ({r: int(res_state(r).get('gen') or 0) for r in ressources()} if multi()
+               else {RES: int(st.get('gen') or 0)})
+        log(f'haute disponibilité : réplication coupée pour maintenance par {actor}')
+        _save_state_brut(coupe_repl=True, gen_entree=gen)      # avant le geste : aucune reconnexion entre-temps
+        with engine.LOCK:
+            for r in ressources():
+                if drbd(r).get('up') and drbd(r).get('cs') != 'StandAlone':
+                    run(['drbdadm', 'disconnect', r], check=False)
+        restes = {r: drbd(r).get('cs') for r in ressources() if drbd(r).get('up') and drbd(r).get('cs') != 'StandAlone'}
+        if restes:
+            raise PlanError('réplication encore connectée : ' + ', '.join(f'{r} {cs}' for r, cs in restes.items()))
+    elif repl is False:
+        log(f'haute disponibilité : réplication reprise après maintenance par {actor}')
+        _save_state_brut(coupe_repl=False)
+        with engine.LOCK:
+            for r in ressources():
+                if not drbd(r).get('up'):
+                    run(['drbdadm', 'up', r], check=False)
+                else:
+                    run(['drbdadm', 'adjust', r], check=False)
+                    if drbd(r).get('cs') == 'StandAlone':
+                        run(['drbdadm', 'connect', r], check=False)
+    if lien is not None:
+        log(f'haute disponibilité : lien HA {"coupé" if lien else "rétabli"} (maintenance) par {actor}')
+        _save_state_brut(coupe_lien=bool(lien))
+    return status()
+
+
+def pair_coupe(node: str, on: bool, actor: str = '?') -> dict:
+    """Note (ou efface) un autre nœud du cluster en maintenance coupée : ce nœud ne décide plus rien à son sujet
+    (pas de bascule, pas d'alerte « injoignable ») et le sert seul. Gardé sur disque (redémarrage de ce nœud)."""
+    c = conf()
+    if not c:
+        raise PlanError('haute disponibilité non configurée')
+    noms = [n['name'] for n in c['nodes'] if n['name'] != c['node']] if mode(c) == 'n3' else [c['peer']]
+    if node not in noms:
+        raise PlanError('nœud inconnu : ' + node)
+    avant = list(state().get('pairs_coupes') or [])
+    l = sorted(set(avant) - {node} | ({node} if on else set()))
+    if l != sorted(avant):
+        log(f'haute disponibilité : {node} ' + ('en maintenance, réplication et lien HA coupés volontairement' if on
+                                                 else 'de retour (lien HA rétabli)'))
+        _save_state_brut(pairs_coupes=l)
+    return status()
+
+
+def arret_cluster(actor: str = '?') -> dict:
+    """Arrêt propre du cluster (bug 6) : dernier nœud qui sert, tous les autres en maintenance coupée. Il cesse de
+    servir (adresses rendues, partages retirés, volumes démontés, DRBD Secondary) et se met en maintenance
+    « arrêt » : il peut être éteint ; ses copies sont les plus récentes du cluster. Au redémarrage, « Sortir de
+    maintenance » sur CE nœud le remet en service seul (reprise_arret) ; les autres sortent ensuite de maintenance."""
+    c = conf()
+    if not c:
+        raise PlanError('haute disponibilité non configurée')
+    st = state()
+    autres = [n['name'] for n in c['nodes'] if n['name'] != c['node']] if mode(c) == 'n3' else [c['peer']]
+    manquent = [x for x in autres if x not in (st.get('pairs_coupes') or [])]
+    if manquent:
+        raise PlanError(f'{", ".join(manquent)} pas en maintenance : mettre d\'abord les autres nœuds en maintenance '
+                        '(leurs données passent ici), puis arrêter le cluster depuis le dernier nœud')
+    if st.get('coupe_repl') or st.get('coupe_lien'):
+        raise PlanError('ce nœud est lui-même en maintenance coupée')
+    log(f'haute disponibilité : arrêt du cluster par {actor} (dernier nœud en service)')
+    for r in sorted(detenues()):
+        demote(True, actor, r if multi() else None)
+    _save_state(maintenance=True, arret=True, was_active=False)
+    return status()
+
+
+def reprise_arret(actor: str = '?') -> dict:
+    """Redémarrage du cluster arrêté par arret_cluster : ce nœud (le dernier en service, copies les plus récentes)
+    reprend toutes ses ressources seul, même si sa copie n'est que « Consistent » après le redémarrage (aucun autre
+    nœud n'a pu écrire : ils sont en maintenance coupée et refusent toute promotion)."""
+    st = state()
+    if not st.get('arret'):
+        raise PlanError('ce nœud n\'a pas été arrêté par « Arrêter le cluster »')
+    log(f'haute disponibilité : remise en service du cluster par {actor}')
+    _save_state(maintenance=False, arret=False)
+    for r in ressources():
+        d = drbd(r)
+        if d.get('role') == 'Primary':
+            continue
+        if multi():
+            promote(False, d.get('disk') != 'UpToDate', actor, r)
+        else:
+            promote(False, d.get('disk') != 'UpToDate', actor)
+    return status()
+
+
+def gi() -> dict:
+    """Identifiants de génération DRBD de chaque ressource (« drbdadm get-gi » : courant, bitmap, historiques),
+    pour le contrôle de cohérence avant de reprendre la réplication après une maintenance."""
+    out = {}
+    for r in ressources():
+        p = run(['drbdadm', 'get-gi', r], check=False, quiet=True)
+        champs = (p.stdout or '').strip().split(':')
+        if p.returncode == 0 and len(champs) >= 4:
+            out[r] = [x.upper() for x in champs[:4]]
+    return out
 
 
 DRBD_SENDPAGE = '/sys/module/drbd/parameters/disable_sendpage'
@@ -1827,6 +2176,22 @@ def _boot_id() -> str:
     return (read('/proc/sys/kernel/random/boot_id', '') or '').strip()
 
 
+DRBDSETUP_84 = '/usr/lib/drbd/drbdsetup-84'
+
+
+def _attacher_sans_connecter(r: str):
+    """Ressource absente (démarrage) : la créer et attacher son disque SANS la connecter. `drbdadm attach` seul ne crée
+    ni la ressource ni le mineur (« Device minor not allocated », vérifié le 2026-12-24 sur DRBD 8.4.11 / drbd-utils
+    9) ; `drbdadm up` les crée mais connecte aussi. Séquence = celle de `drbdadm -d up` moins la connexion."""
+    minor = (run(['drbdadm', 'sh-minor', r], check=False).stdout or '').strip()
+    if not minor.isdigit():
+        raise PlanError(f'mineur DRBD de {r} introuvable')
+    setup = DRBDSETUP_84 if os.path.exists(DRBDSETUP_84) else 'drbdsetup'
+    run([setup, 'new-resource', r], check=False)
+    run([setup, 'new-minor', r, minor, '0'], check=False)
+    run(['drbdadm', 'attach', r], check=False)
+
+
 def startup():
     """Au démarrage du moteur : ressource DRBD relevée. Après un redémarrage de la machine, un nœud qui était actif
     repart passif (rien n'est monté ni servi) ; le démon kstore-ha décide de le repromouvoir. Un simple redémarrage
@@ -1836,9 +2201,18 @@ def startup():
     module_drbd(check=False)
     c = conf()
     key = (read(KEY, '') or '').strip()
+    coupe = bool(state().get('coupe_repl'))
     for r in ressources(c):
         if key:   # fichier DRBD régénéré à chaque démarrage : une mise à jour de kstore y porte ses nouveaux réglages
             write_atomic(res_file(r), _res_text(c, key, r), 0o600)
+        if coupe:
+            # maintenance coupée : disque attaché (le nœud reste lisible et prêt), réplication NON connectée — le pair
+            # ne doit pas voir ce nœud revenir avant la sortie de maintenance (ordre : lien HA, puis synchro)
+            if not drbd(r).get('up'):
+                _attacher_sans_connecter(r)
+            elif drbd(r).get('cs') != 'StandAlone':
+                run(['drbdadm', 'disconnect', r], check=False)
+            continue
         if not drbd(r).get('up'):
             run(['drbdadm', 'up', r], check=False)
         else:

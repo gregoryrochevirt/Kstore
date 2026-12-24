@@ -241,13 +241,29 @@ def updates_refresh():
 def updates_upgrade(packages: list[str] | None):
     env = {'DEBIAN_FRONTEND': 'noninteractive', 'NEEDRESTART_MODE': 'l'}
     opts = ['-y', '-o', 'Dpkg::Options::=--force-confdef', '-o', 'Dpkg::Options::=--force-confold']
+    for p in packages or []:
+        if not PKG.match(p):
+            raise PlanError(f'paquet {p} invalide')
+    from .. import usbsys
+    if usbsys.actif():
+        # clé USB : système en lecture seule, une installation dans la RAM serait perdue au redémarrage. Nouvelle
+        # image avec les mises à jour dans l'emplacement libre, essayée au prochain redémarrage.
+        return usbsys.mise_a_jour_debian(packages)
     if packages:
-        for p in packages:
-            if not PKG.match(p):
-                raise PlanError(f'paquet {p} invalide')
-        run(['apt-get', 'install', '--only-upgrade', *opts, *packages], timeout=3600, env=env, stream=True)
+        argv = ['apt-get', 'install', '--only-upgrade', *opts, *packages]
     else:
-        run(['apt-get', 'upgrade', *opts], timeout=3600, env=env, stream=True)
+        argv = ['apt-get', 'upgrade', *opts]
+    from . import alertes
+    try:
+        run(argv, timeout=3600, env=env, stream=True)
+    except Exception as e:
+        # alerte par e-mail (événement envoyé une fois) : échec de mise à jour des paquets Debian
+        try:
+            alertes.signaler(f'maj-apt:{int(time.time())}', {'fr': 'Échec de la mise à jour des paquets Debian',
+                             'en': 'Debian package update failed'}, str(e)[:4000], 'danger', evenement=True)
+        except Exception:
+            pass
+        raise
 
 
 def updates_hold(package: str, hold: bool):
@@ -501,6 +517,20 @@ def selfupdate_start(path: str, sha256: str) -> dict:
     cur = kstore_version()
     if cur and run(['dpkg', '--compare-versions', new_ver, 'gt', cur], check=False, quiet=True).returncode != 0:
         raise PlanError(f'version {new_ver} non supérieure à {cur}')
+    from .. import usbsys
+    if usbsys.actif():
+        # clé USB : nouvelle image construite dans l'emplacement libre puis essayée au redémarrage ; le retour arrière
+        # est l'autre emplacement (pas de paquet précédent à garder). Paquet copié en RAM, jamais sur la clé.
+        os.makedirs(f'{usbsys.RUN}/maj', mode=0o700, exist_ok=True)
+        dst = f'{usbsys.RUN}/maj/{base}'
+        shutil.copyfile(path, dst)
+        unit = f'kstore-selfupdate-{int(time.time())}'
+        write_atomic(SELFUPDATE_STATE, json.dumps({'state': 'running', 'mode': 'usb', 'from': cur, 'to': new_ver,
+                                                   'unit': unit, 'started': int(time.time()),
+                                                   'slot': usbsys.autre(usbsys.slot())}))
+        run(['systemd-run', f'--unit={unit}', '--collect', '--property=TimeoutStartSec=7200', '/usr/sbin/kstore-ctl',
+             'usb-update', dst])
+        return {'unit': unit, 'from': cur, 'to': new_ver, 'usb': True}
     os.makedirs(DEBS, mode=0o700, exist_ok=True)
     dst = f'{DEBS}/{base}'
     shutil.copyfile(path, dst)
@@ -522,6 +552,9 @@ def selfupdate_status() -> dict:
         st['log'] = p.stdout
     st['installed'] = kstore_version()
     st['kept'] = sorted(os.listdir(DEBS)) if os.path.isdir(DEBS) else []
+    from .. import usbsys
+    if usbsys.actif():
+        st['usb'] = usbsys.etat()
     return st
 
 

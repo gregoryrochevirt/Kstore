@@ -312,6 +312,25 @@ def token_create(name: str, role: str, days: int, actor: str) -> str:
     return f'ks_{tid}_{sec}'
 
 
+# Dernière utilisation des jetons : gardée en mémoire, écrite en base au plus une fois par heure et par jeton
+# (une écriture SQLite à chaque appel par jeton empêchait le système sur clé USB de rester sans écriture).
+DERNIERE_UTILISATION_PAS = 3600
+_derniere_utilisation: dict[str, int] = {}
+
+
+def marquer_utilisation(tid: str, en_base: int | None, maintenant: int | None = None):
+    now = int(maintenant if maintenant is not None else time.time())
+    _derniere_utilisation[tid] = now
+    if not en_base or now - en_base >= DERNIERE_UTILISATION_PAS:
+        db.x('UPDATE api_token SET last_used=? WHERE id=?', (now, tid))
+
+
+def derniere_utilisation(tid: str, en_base: int | None) -> int | None:
+    """Valeur à afficher : la plus récente entre la mémoire et la base."""
+    m = _derniere_utilisation.get(tid)
+    return max(m, en_base or 0) if m else en_base
+
+
 def token_user(tok: str) -> User | None:
     try:
         _, tid, sec = tok.split('_', 2)
@@ -322,7 +341,7 @@ def token_user(tok: str) -> User | None:
         return None
     if not hmac.compare_digest(r[0]['hash'], hashlib.sha256(sec.encode()).hexdigest()):
         return None
-    db.x('UPDATE api_token SET last_used=? WHERE id=?', (int(time.time()), tid))
+    marquer_utilisation(tid, r[0].get('last_used'))
     return User(sub=f'token:{tid}', name=f'jeton {r[0]["name"]}', role=r[0]['role'], source='token',
                 auth_time=int(time.time()))
 

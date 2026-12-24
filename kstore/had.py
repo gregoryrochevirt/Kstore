@@ -21,6 +21,14 @@ Règles (boucle toutes les secondes) :
     écartée (le nœud qui n'a pas basculé garde ses données) ; alerte.
 Contrôle local (API) : socket /run/kstore-ha/ctl.sock (utilisateur kstore).
 
+Maintenance « coupée » (demande du 2026-12-24 : « pour le mode maintenance il faut que la syn soit coupé
+proprement et aussi le lien ha, puis a la sortie en premier remettre le lien ha, faire la synchro, puis quand tout et
+fini activer le node ») : classe Maintenance. Entrée : bascule propre de ce que sert le nœud, réplication DRBD coupée
+(« drbdadm disconnect »), puis lien HA coupé après accusé de réception du pair (il note ce nœud en maintenance coupée,
+sur disque, et ne décide plus rien à son sujet). Sortie, chaque étape vérifiée : lien HA (battements sur les deux
+chemins, contrôle des générations DRBD), resynchronisation jusqu'à UpToDate/UpToDate, puis seulement fin de la
+maintenance (passif éligible, ou retour des ressources préférées). Étapes gardées dans MAINT_PROC (page HA).
+
 Actif / actif avec témoin (mode « aa », 2026-12-20) : deux ressources, chacune servie par un seul nœud ; décisions
 par ressource dans regles_aa() (fonction pure, couverte par tests/unit/test_ha.py). Le témoin (kstore-witness, 3e
 machine) donne la 3e voix, comme le qdevice de corosync (corosync-qnetd, algorithme ffsplit) ou le nœud
@@ -61,6 +69,11 @@ MINEURS = {'10': 'kha', '11': 'khb', '12': 'khc'}      # /proc/drbd → ressourc
 RES_N3 = ['kha', 'khb', 'khc']
 MEMOIRE = '/var/lib/kstore-ha/memoire.json'     # 3 nœuds : mémoire des ressources (StateDirectory du service)
 NOEUDS_VU = '/run/kstore-ha/noeuds.json'        # 3 nœuds : dernier battement de chaque autre nœud, lu par kstore.fence
+MAINT_PROC = '/var/lib/kstore-ha/maintenance.json'   # étapes de la dernière entrée / sortie de maintenance (page HA)
+# étapes affichées (libellés traduits par la page, d'après l'identifiant)
+ETAPES = {'entree': ['bascule', 'replication', 'lien'], 'sortie': ['lien', 'synchro', 'activation'],
+          'arret': ['services'], 'reprise': ['reprise']}
+ATTENTE_ACCUSE = 20     # s : accusé du pair (lien HA coupé / rétabli), chemins revus
 
 
 def drbd_brut() -> dict:
@@ -171,6 +184,22 @@ def regles_aa(e: dict) -> dict:
     acts, alerte = [], ''
     moi, R_ = e['moi'], e['ressources']
     held = [r for r in R_ if moi[r].get('role') == 'active']
+    if e.get('pair_coupe'):
+        # pair en maintenance, réplication et lien HA coupés volontairement : il ne prend rien (refus du moteur tant
+        # qu'il n'est pas sorti de maintenance) ; ce nœud sert tout, sans règle d'isolement ni alerte. Copie
+        # « Consistent » (ce nœud a redémarré seul) : prise forcée, la copie du pair est forcément plus ancienne.
+        if e['maint']:
+            return {'actions': acts, 'alerte': ''}
+        for r in R_:
+            m = moi[r]
+            if m.get('role') == 'active':
+                continue
+            if m.get('disk') == 'UpToDate':
+                acts.append(('promote', r, f'{e["peer"]} en maintenance (réplication et lien HA coupés) : ce nœud prend {r}'))
+            elif m.get('disk') == 'Consistent':
+                acts.append(('promote_force', r, f'{e["peer"]} en maintenance (réplication et lien HA coupés), copie de {r} '
+                                                 'la plus récente : ce nœud prend ' + r))
+        return {'actions': acts, 'alerte': ''}
     if not e['pair_vivant'] and not e['temoin_ok']:
         # minoritaire : ni pair ni témoin. Il rend ce qu'il sert (l'autre nœud, s'il voit le témoin, va le prendre)
         if e['demarre']:
@@ -184,7 +213,8 @@ def regles_aa(e: dict) -> dict:
             return {'actions': acts, 'alerte': alerte}      # battement sans état (pair qui démarre) : ne rien décider
         pres = _res_pair(e['pair'])
         coupees = [r for r in R_ if moi[r].get('cs') not in (None, 'Connected', 'StandAlone', 'SyncSource', 'SyncTarget')]
-        if coupees:
+        if coupees and not e['pair'].get('crepl'):
+            # (pair en maintenance qui a coupé la réplication volontairement : pas d'alerte, 2026-12-24)
             # réplication coupée mais le pair répond (management) : personne ne bouge, la copie de l'autre prend du retard
             alerte = (alerte + ' ; ' if alerte else '') + (f'réplication coupée ({", ".join(coupees)}) : {e["peer"]} répond par le management, chaque nœud '
                       'continue de servir ses données ; la copie de l\'autre nœud est en retard')
@@ -287,7 +317,30 @@ def regles_n3(e: dict) -> dict:
     if 'plus aucune bascule automatique possible' in d['alerte']:
         d['alerte'] = (f'{t} injoignable : les deux autres nœuds gardent la majorité ; si l\'un d\'eux tombe aussi, '
                        'le dernier gèle ses écritures plutôt que de servir seul')
+        if e.get('tiers_coupe'):
+            d['alerte'] = ''        # troisième nœud en maintenance coupée : volontaire, pas d'alerte
     return d
+
+
+MSG_PERTE = ('copie locale perdue (membre de l\'agrégat injoignable ou disque en échec) : '
+             'les données sont lues et écrites sur le pair ; rattachement automatique au retour du membre')
+PERTE = 5           # agrégat : membre perdu depuis PERTE s sur le nœud actif → bascule vers l'autre tête
+ESSAI = 30          # agrégat : délai entre deux tentatives (bascule pour disque perdu, rattachement)
+
+
+def disque_local_perdu(l: dict, perte_depuis: float | None, maintenant: float) -> bool:
+    """Actif / passif : la copie locale de « kha » ne sert plus (DRBD l'a détachée après des I/O en échec) ou un
+    membre de l'agrégat de cette tête est perdu depuis PERTE s."""
+    d = (l.get('drbd') or {}).get('disk')
+    if d in ('Diskless', 'Failed'):
+        return True
+    return l.get('agregat_ok') is False and perte_depuis is not None and maintenant - perte_depuis >= PERTE
+
+
+def pair_pret(l: dict, p: dict, vivant: bool) -> bool:
+    """Le pair peut reprendre le service (mêmes conditions que la bascule volontaire, plus son agrégat complet)."""
+    return (vivant and p.get('role') == 'passive' and not p.get('maint') and p.get('disk') == 'UpToDate'
+            and p.get('agregat_ok') is not False and p.get('hash') == l.get('state_hash'))
 
 
 class Demon:
@@ -308,6 +361,21 @@ class Demon:
         self.t_vu = 0.0             # dernière réponse du témoin
         self.t_info: dict = {}      # dernière réponse : vus {nœud: s}, depuis
         self.pret: dict[str, float] = {}    # ressource → instant où son retour au nœud préféré est devenu possible
+        self.perte_depuis: float | None = None  # agrégat : membre perdu constaté depuis (nœud local)
+        self.essai_agregat = 0.0                # agrégat : dernière tentative de bascule ou de rattachement
+        self.coupe_demandee = False         # entrée en maintenance : battements « je coupe le lien HA » (accusé attendu)
+        self.en_cours = False               # procédure de maintenance en cours : aucune décision automatique
+        try:
+            with open(MAINT_PROC) as fh:
+                self.proc = json.load(fh)
+        except (OSError, ValueError):
+            self.proc = {}
+        if self.proc.get('etapes') and not self.proc.get('fin'):
+            # démon arrêté pendant une procédure (redémarrage, mise à jour) : elle ne reprend pas toute seule
+            for e in self.proc['etapes']:
+                if e.get('etat') == 'encours':
+                    e.update({'etat': 'echec', 'detail': 'interrompue (démon kstore-ha redémarré) : relancer'})
+            self.proc.update({'fin': time.time(), 'erreur': 'procédure interrompue par un redémarrage du démon'})
 
     # ------------------------------------------------------------------ réseau
     def ecouter_udp(self):
@@ -316,6 +384,9 @@ class Demon:
         u.bind(('0.0.0.0', self.c['port_ha']))
         while True:
             data, (ip, _) = u.recvfrom(65536)
+            if not self.local or self.local.get('coupe_lien'):
+                continue        # maintenance, lien HA coupé volontairement : ce nœud n'écoute plus le pair
+                # (état local pas encore lu au démarrage du démon : rien n'est écouté avant de savoir si le lien est coupé)
             canal = 'repl' if ip == self.c['peer_ip'] else 'mgmt' if ip == self.c['peer_mgmt'] else None
             if not canal:
                 continue
@@ -324,8 +395,10 @@ class Demon:
                 self.pair = m           # avant l'horodatage : « vivant » n'est jamais vu avec un état vide
                 self.vu[canal] = time.time()
                 # lu par kstore.fence : le pair vit (n'importe quel chemin, management compris) et ce qu'il sert
-                _ecrire(PAIR_VU, json.dumps({'t': self.vu[canal], 'res': {r: x.get('role') for r, x in
-                                                                          (m.get('res') or {}).items()}}))
+                _ecrire(PAIR_VU, json.dumps({'t': self.vu[canal], 'maint': bool(m.get('maint')),
+                                             'res': {r: x.get('role') for r, x in (m.get('res') or {}).items()},
+                                             # lu par l'agrégation (tableau de bord) : membres de l'autre tête
+                                             'agregat_ok': m.get('agregat_ok')}))
                 if m.get('role') == 'active':
                     self.pair_vu_actif = True
 
@@ -341,6 +414,9 @@ class Demon:
             chemins.append((u, dst))
         while True:
             l = self.local
+            if l.get('coupe_lien'):
+                time.sleep(0.3)     # maintenance, lien HA coupé volontairement : plus aucun battement
+                continue
             if not l or (self.aa and not l.get('ressources')):
                 # démon qui vient de démarrer : rien à annoncer tant que l'état local n'est pas lu (un battement vide
                 # faisait croire au pair que les ressources de ce nœud étaient libres : banc 2026-12-20, 07:24)
@@ -353,7 +429,9 @@ class Demon:
                  # raccordement du pair, affiché sur le schéma de la page HA (2026-12-20)
                  'iface': l.get('iface'), 'mgmt_iface': l.get('mgmt_iface'), 'rep_iface': l.get('rep_iface'),
                  'st_ip': l.get('st_ip'), 'since': l.get('since'), 'liens': l.get('liens'),
-                 'roles': l.get('roles')}
+                 'roles': l.get('roles'), 'agregat_ok': l.get('agregat_ok'), 'cs': d.get('cs'),
+                 # maintenance coupée : « je coupe le lien HA » / nœuds notés en maintenance coupée ici (accusé)
+                 'coupe': self.coupe_demandee, 'ack': l.get('pairs_coupes') or [], 'crepl': bool(l.get('coupe_repl'))}
             if self.aa:
                 m.update({'res': {r: {k: x.get(k) for k in ('role', 'auto', 'gen', 'since')} |
                                   {'disk': x.get('drbd', {}).get('disk'), 'cs': x.get('drbd', {}).get('cs')}
@@ -377,6 +455,13 @@ class Demon:
                 if m.get('k') == 'etat':
                     try:
                         rep = {'ok': True, 'bundle': agent('ha.export')}
+                    except Exception as e:
+                        rep = {'ok': False, 'error': str(e)}
+                    self.wfile.write(d.sig.emballer(rep) + b'\n')
+                elif m.get('k') == 'gi':           # générations DRBD (contrôle de cohérence, sortie de maintenance)
+                    try:
+                        rep = {'ok': True, 'gi': agent('ha.gi'), 'gen': {r: x.get('gen') for r, x in
+                                                                        (agent('ha.status').get('ressources') or {}).items()}}
                     except Exception as e:
                         rep = {'ok': False, 'error': str(e)}
                     self.wfile.write(d.sig.emballer(rep) + b'\n')
@@ -466,7 +551,10 @@ class Demon:
         while True:
             try:
                 self.local = agent('ha.status', timeout=60)
-                self.decider_aa() if self.aa else self.decider()
+                self.suivre_coupes()
+                # procédure de maintenance en cours, ou lien HA coupé : aucune décision automatique
+                if not (self.en_cours or self.local.get('coupe_lien')):
+                    self.decider_aa() if self.aa else self.decider()
             except Exception as e:
                 journal(f'boucle : {e}', syslog.LOG_WARNING)
             time.sleep(1)
@@ -489,9 +577,41 @@ class Demon:
         if time.time() - self.annonce >= ANNONCE:
             self.annonce = time.time()
             agent('ha.announce', timeout=30)
+        maintenant = time.time()
+        if l.get('agregat_ok') is False:
+            self.perte_depuis = self.perte_depuis or maintenant
+        else:
+            self.perte_depuis = None
+        perdu = disque_local_perdu(l, self.perte_depuis, maintenant)
+        if perdu and not self.alerte:
+            self.alerte = MSG_PERTE
+        elif not perdu and self.alerte == MSG_PERTE:
+            self.alerte = ''
+        if self.c['peer'] in (l.get('pairs_coupes') or []):
+            # pair en maintenance, réplication et lien HA coupés volontairement : ce nœud sert seul, aucune décision
+            # sur le pair (pas de bascule, pas de double actif à résoudre, pas d'alerte). Redémarré passif : il
+            # reprend le service (copie « Consistent » après un démarrage seul : la copie du pair est plus ancienne).
+            # La perte d'un membre d'agrégat reste signalée (pas de pair vers qui basculer).
+            if self.alerte != MSG_PERTE:
+                self.alerte = ''
+            dk = l.get('drbd', {}).get('disk')
+            if l.get('role') != 'active' and not l.get('maintenance') and dk in ('UpToDate', 'Consistent'):
+                self.action('ha.promote', {'force': dk != 'UpToDate'},
+                            f'{self.c["peer"]} en maintenance (réplication et lien HA coupés) : ce nœud reprend le service')
+            return
         if l.get('role') == 'active':
             # (le drapeau « cède » n'est remis à zéro que par ceder() : pendant la rétrogradation, le rôle lu ici est
             # encore « actif » et l'effacer ferait attendre le pair pour rien)
+            if perdu:
+                if pair_pret(l, p, vivant) and maintenant - self.essai_agregat >= ESSAI:
+                    self.essai_agregat = maintenant
+                    journal('copie locale perdue (membre de l\'agrégat) : bascule vers ' + self.c['peer'],
+                            syslog.LOG_ERR)
+                    try:
+                        self.ceder(maintenance=False)
+                    except Exception as e:
+                        journal(f'bascule pour copie locale perdue : {e}', syslog.LOG_ERR)
+                return
             if vivant and p.get('role') == 'active':
                 # double actif : celui promu automatiquement rend la main ; à égalité, génération puis nom
                 moi = (not l.get('auto'), l.get('gen', 0), self.c['node'] < self.c['peer'])
@@ -506,6 +626,14 @@ class Demon:
                 journal('réplication reprise vers le pair')
                 agent('ha.reconnect')
             return
+        # agrégat : copie locale détachée (membre perdu) → rattachée quand tous les membres sont revenus
+        if l.get('drbd', {}).get('disk') == 'Diskless' and l.get('agregat_ok') and maintenant - self.essai_agregat >= ESSAI:
+            self.essai_agregat = maintenant
+            try:
+                self.local = agent('ha.attach', timeout=300)
+                journal('copie locale rattachée (membres de l\'agrégat revenus) : resynchronisation depuis le pair')
+            except Exception as e:
+                journal(f'rattachement de la copie locale : {e}', syslog.LOG_WARNING)
         # nœud passif : copie de l'état désiré dès que le pair actif en annonce un autre (même en maintenance ou
         # pendant la resynchronisation)
         if vivant and p.get('role') == 'active':
@@ -549,7 +677,8 @@ class Demon:
                 'pair_vivant': self.pair_vivant(), 'pair': self.pair, 'hash': l.get('state_hash'),
                 'temoin_ok': self.temoin_ok(), 'temoin_pair': (ti.get('vus') or {}).get(self.c['peer']),
                 'temoin_depuis': ti.get('depuis'), 'temoin_res': ti.get('ress') or {}, 'demarre': maintenant - self.depart > DEAD,
-                'pret': {r: maintenant - t for r, t in self.pret.items()}}
+                'pret': {r: maintenant - t for r, t in self.pret.items()},
+                'pair_coupe': self.c['peer'] in (l.get('pairs_coupes') or [])}
 
     def decider_aa(self):
         l, p = self.local, self.pair
@@ -647,7 +776,8 @@ class Demon:
             out = {'local': self.local, 'peer': {k: v for k, v in self.pair.items() if not k.startswith('_')},
                    'peer_alive': self.pair_vivant(),
                    'seen': {k: (round(maintenant - v, 1) if v else None) for k, v in self.vu.items()},
-                   'alert': self.alerte, 'events': EVENEMENTS[-30:], 'ecart': self.ecart()}
+                   'alert': self.alerte, 'events': EVENEMENTS[-30:], 'ecart': self.ecart(), 'proc': self.proc,
+                   'en_cours': self.en_cours}
             if self.aa:
                 out['temoin'] = {'ok': self.temoin_ok(), 'adresse': f"{self.c['temoin']}:{self.c.get('port_temoin', 7796)}",
                                  'vu': round(maintenant - self.t_vu, 1) if self.t_vu else None,
@@ -655,12 +785,10 @@ class Demon:
                                  'depuis': self.t_info.get('depuis')}
                 out['retour'] = {r: round(maintenant - t, 1) for r, t in self.pret.items()}
             return out
-        if op == 'maintenance' and self.aa:
-            if a.get('on'):
-                return self.ceder_aa()
-            self.alerte = ''
-            return self.action('ha.maintenance', {'on': False},
-                               'sortie de maintenance : resynchronisation, puis retour automatique des ressources préférées')
+        if op == 'maintenance':
+            return self.maintenance(bool(a.get('on')))
+        if op == 'arret':
+            return self.arreter()
         if op == 'switchover' and self.aa:
             raise ValueError('actif / actif : chaque ressource revient seule à son nœud préféré ; pour libérer ce nœud, '
                              'le mettre en maintenance')
@@ -670,11 +798,6 @@ class Demon:
                 if x.get('role') != 'active':
                     res = self.action('ha.promote', {'res': r, 'force': True}, f'prise forcée de {r} par l\'administrateur')
             return res or self.local
-        if op == 'maintenance':
-            if a.get('on'):
-                return self.ceder(maintenance=True)
-            self.alerte = ''
-            return self.action('ha.maintenance', {'on': False}, 'sortie de maintenance (reste passif, resynchronisation)')
         if op == 'ack':
             self.alerte = ''
             return {'ok': True}
@@ -743,6 +866,8 @@ class Demon:
             raise ValueError('pair injoignable : bascule impossible (le service s\'arrêterait)')
         if p.get('role') != 'passive' or p.get('maint') or p.get('disk') != 'UpToDate':
             raise ValueError(f'pair pas prêt : rôle {p.get("role")}, maintenance {p.get("maint")}, copie {p.get("disk")}')
+        if p.get('agregat_ok') is False:
+            raise ValueError('pair pas prêt : un membre de son agrégat est injoignable')
         if p.get('hash') != l.get('state_hash'):
             raise ValueError('l\'état désiré n\'est pas encore recopié sur le pair : réessayer dans quelques secondes')
         self.cede = not maintenance
@@ -767,6 +892,349 @@ class Demon:
         return self.action('ha.promote', {}, 'reprise du service après échec de la bascule')
 
 
+    # ------------------------------------------------------------------ maintenance coupée (2026-12-24)
+    # Interface commune aux modes 2 nœuds (Demon) et 3 nœuds (DemonN3, qui redéfinit les quatre accès ci-dessous).
+    def autres_noms(self) -> list[str]:
+        return [self.c['peer']]
+
+    def vivant_de(self, x: str) -> bool:
+        return self.pair_vivant()
+
+    def hb_de(self, x: str) -> dict:
+        return self.pair
+
+    def chemins_de(self, x: str) -> dict:
+        return self.vu
+
+    def ressources_locales(self) -> list[str]:
+        return sorted(self.local.get('ressources') or {}) or ['kha']
+
+    def serveur_de(self, r: str) -> str | None:
+        """Nœud (autre que celui-ci) qui sert r d'après son battement ; None si personne d'autre."""
+        for x in self.autres_noms():
+            if not self.vivant_de(x):
+                continue
+            p = self.hb_de(x)
+            if (_res_pair(p).get(r) or {}).get('role') == 'active':
+                return x
+        return None
+
+    def cs_vu_par(self, x: str, r: str):
+        p = self.hb_de(x)
+        return (p.get('res') or {}).get(r, {}).get('cs') if p.get('res') else p.get('cs')
+
+    def suivre_coupes(self):
+        """Un autre nœud annonce qu'il coupe son lien HA pour maintenance : noté sur disque (accusé dans nos
+        battements : « ack ») ; il annonce le lien rétabli : la note est effacée. Rien sur un battement périmé."""
+        coupes = self.local.get('pairs_coupes') or []
+        for x in self.autres_noms():
+            if not self.vivant_de(x):
+                continue
+            veut = bool(self.hb_de(x).get('coupe'))
+            if veut and x not in coupes:
+                self.local = agent('ha.pair_coupe', {'node': x, 'on': True})
+                journal(f'{x} en maintenance : réplication et lien HA coupés volontairement, ce nœud sert seul et ne '
+                        'décide plus rien à son sujet')
+            elif not veut and x in coupes and time.time() - max(self.chemins_de(x).values()) < 3:
+                self.local = agent('ha.pair_coupe', {'node': x, 'on': False})
+                journal(f'{x} rétablit le lien HA (sortie de maintenance)')
+
+    def _proc_sauver(self):
+        try:
+            with open(MAINT_PROC + '.tmp', 'w') as fh:
+                json.dump(self.proc, fh)
+            os.replace(MAINT_PROC + '.tmp', MAINT_PROC)
+        except OSError as e:
+            journal(f'étapes de maintenance : {e}', syslog.LOG_WARNING)
+
+    def _proc_debut(self, sens: str):
+        self.proc = {'sens': sens, 'debut': time.time(), 'fin': None, 'erreur': '',
+                     'etapes': [{'id': i, 'etat': 'attente', 't': None, 'detail': ''} for i in ETAPES[sens]]}
+        self._proc_sauver()
+
+    def _etape(self, i: str, etat: str, detail: str = ''):
+        for e in self.proc.get('etapes') or []:
+            if e['id'] == i:
+                if e['etat'] != etat:
+                    journal(f'maintenance ({self.proc["sens"]}) : étape {i} {etat}' + (f' : {detail}' if detail else ''),
+                            syslog.LOG_ERR if etat == 'echec' else syslog.LOG_NOTICE)
+                e.update({'etat': etat, 't': time.time(), 'detail': detail})
+        if etat == 'echec':
+            self.proc['erreur'], self.proc['fin'] = detail, time.time()
+        self._proc_sauver()
+
+    def _proc_fin(self):
+        self.proc['fin'] = time.time()
+        self._proc_sauver()
+
+    def _lancer(self, sens: str, fn):
+        self._proc_debut(sens)
+        self.en_cours = True
+
+        def corps():
+            try:
+                fn()
+            except Exception as e:      # étape en cours marquée en échec, le nœud reste en maintenance
+                en = next((x['id'] for x in self.proc.get('etapes') or [] if x['etat'] == 'encours'), None)
+                if en:
+                    self._etape(en, 'echec', str(e))
+                else:
+                    self.proc['erreur'] = str(e)
+                    self._proc_fin()
+            finally:
+                self.coupe_demandee = False
+                self.en_cours = False
+        threading.Thread(target=corps, daemon=True, name='maintenance-' + sens).start()
+        return {'started': sens, 'proc': self.proc}
+
+    def maintenance(self, on: bool):
+        if self.en_cours:
+            raise ValueError('une procédure de maintenance est déjà en cours : attendre sa fin')
+        l = self.local
+        if on:
+            if l.get('maintenance'):
+                raise ValueError('ce nœud est déjà en maintenance')
+            self.verifier_entree()
+            return self._lancer('entree', self._entree)
+        if not l.get('maintenance'):
+            raise ValueError('ce nœud n\'est pas en maintenance')
+        if l.get('arret'):
+            return self._lancer('reprise', self._reprise)
+        self.alerte = ''
+        return self._lancer('sortie', self._sortie)
+
+    def verifier_entree(self):
+        """Refus immédiat (réponse de l'API) si un autre nœud ne peut pas tout servir seul."""
+        l = self.local
+        for x in self.autres_noms():
+            if self.mode_n3() and x not in self.voisins():
+                continue
+            if not self.vivant_de(x):
+                raise ValueError(f'{x} injoignable : maintenance impossible (personne ne servirait les données)')
+            if self.hb_de(x).get('maint') or x in (l.get('pairs_coupes') or []):
+                raise ValueError(f'{x} est déjà en maintenance : pour arrêter tout le cluster, « Arrêter le cluster » '
+                                 'sur le dernier nœud en service')
+        if self.aa:
+            p, pres = self.pair, _res_pair(self.pair)
+            for r, x in (l.get('ressources') or {}).items():
+                if x.get('role') == 'active' and pres.get(r, {}).get('disk') != 'UpToDate':
+                    raise ValueError(f'copie de {r} sur {self.c["peer"]} pas à jour ({pres.get(r, {}).get("disk")})')
+            if ((l.get('ressources') or {}).get('kha') or {}).get('role') == 'active' and p.get('hash') != l.get('state_hash'):
+                raise ValueError('l\'état désiré n\'est pas encore recopié sur le pair : réessayer dans quelques secondes')
+        if not self.mode_n3() and not self.aa:
+            p = self.pair
+            if l.get('role') == 'active':
+                if p.get('role') != 'passive' or p.get('disk') != 'UpToDate':
+                    raise ValueError(f'pair pas prêt : rôle {p.get("role")}, copie {p.get("disk")}')
+                if p.get('hash') != l.get('state_hash'):
+                    raise ValueError('l\'état désiré n\'est pas encore recopié sur le pair : réessayer dans quelques secondes')
+            elif p.get('role') != 'active':
+                raise ValueError(f'{self.c["peer"]} ne sert pas les données (rôle {p.get("role")}) : maintenance impossible')
+
+    def mode_n3(self) -> bool:
+        return False
+
+    def voisins(self) -> list[str]:
+        return self.autres_noms()
+
+    def ceder_tout(self):
+        if self.aa:
+            return self.ceder_aa()
+        if self.local.get('role') == 'active':
+            return self.ceder(maintenance=True)
+        return self.action('ha.maintenance', {'on': True}, 'maintenance du nœud passif')
+
+    def _entree(self):
+        moi = self.c['node']
+        # 1. bascule propre de ce que sert ce nœud ; vérifiée : tout est servi par un autre nœud
+        self._etape('bascule', 'encours')
+        self.ceder_tout()
+        self.local = agent('ha.status')
+        if not self.local.get('maintenance'):
+            raise RuntimeError('bascule refusée ou reprise par ce nœud : voir les événements')
+        manque = [r for r in self.ressources_locales() if not self.serveur_de(r)]
+        if manque:
+            raise RuntimeError('aucun autre nœud ne sert ' + ', '.join(manque))
+        self._etape('bascule', 'fait', ', '.join(f'{r} → {self.serveur_de(r)}' for r in self.ressources_locales()))
+        # 2. réplication coupée proprement : ce nœud StandAlone, l'autre nœud continue seul (attente de connexion)
+        self._etape('replication', 'encours')
+        self.local = agent('ha.coupure', {'repl': True}, timeout=120)
+        for _ in range(ATTENTE_ACCUSE):
+            vus = {r: (self.serveur_de(r), self.cs_vu_par(self.serveur_de(r), r) if self.serveur_de(r) else None)
+                   for r in self.ressources_locales()}
+            if all(x and cs not in (None, 'Connected') for x, cs in vus.values()):
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError('le partenaire voit encore la réplication connectée : ' + ', '.join(
+                f'{r} {cs}' for r, (_, cs) in vus.items()))
+        loc = {r: (x.get('drbd') or {}).get('cs') for r, x in (self.local.get('ressources') or {}).items()} or \
+            {'kha': (self.local.get('drbd') or {}).get('cs')}
+        self._etape('replication', 'fait', ', '.join(f'{r} : {loc.get(r)} ici, {cs} sur {x}' for r, (x, cs) in vus.items()))
+        # 3. lien HA coupé proprement : annonce dans les battements, accusé de chaque autre nœud, puis silence
+        self._etape('lien', 'encours')
+        self.coupe_demandee = True
+        for _ in range(ATTENTE_ACCUSE * 2):
+            sans = [x for x in self.voisins() if moi not in (self.hb_de(x).get('ack') or [])]
+            if not sans:
+                break
+            time.sleep(0.5)
+        else:
+            raise RuntimeError('pas d\'accusé de ' + ', '.join(sans) + ' : lien HA laissé ouvert (réplication coupée)')
+        self.local = agent('ha.coupure', {'lien': True})
+        self.coupe_demandee = False
+        self._etape('lien', 'fait', 'accusé de ' + ', '.join(self.voisins()) + ' ; plus aucun battement émis ni écouté')
+        self._proc_fin()
+        journal('maintenance : réplication et lien HA coupés ; ce nœud peut être mis à jour, redémarré ou éteint')
+
+    def _sortie(self):
+        moi = self.c['node']
+        l = self.local
+        # 1. lien HA : battements sur les deux chemins, l'autre nœud efface sa note, contrôle de cohérence
+        self._etape('lien', 'encours')
+        etait_coupe = bool(l.get('coupe_lien'))
+        if etait_coupe:
+            for x in self.autres_noms():
+                self.chemins_de(x).update({k: 0.0 for k in self.chemins_de(x)})
+            self.local = agent('ha.coupure', {'lien': False})
+        ok = False
+        for _ in range(ATTENTE_ACCUSE * 3):
+            time.sleep(1)
+            prets = []
+            for x in self.voisins():
+                ch, p = self.chemins_de(x), self.hb_de(x)
+                deux = all(time.time() - t < 3 for t in ch.values())
+                prets.append(deux and moi not in (p.get('ack') or []) and not p.get('coupe') and not p.get('maint'))
+            if prets and all(prets):
+                ok = True
+                break
+        if not ok:
+            etat = '; '.join(f'{x} : ' + ', '.join(f'{k} {"vu" if time.time() - t < 3 else "muet"}' for k, t in
+                                                    self.chemins_de(x).items()) for x in self.voisins())
+            if etait_coupe:
+                self.local = agent('ha.coupure', {'lien': True})
+            raise RuntimeError(f'lien HA non rétabli en {ATTENTE_ACCUSE * 3} s ({etat}) : ' +
+                               ('lien de nouveau coupé, ' if etait_coupe else '') + 'nœud toujours en maintenance')
+        manque = [r for r in self.ressources_locales() if not self.serveur_de(r)]
+        if manque:
+            raise RuntimeError('personne ne sert ' + ', '.join(manque) + ' : reprise de la réplication refusée')
+        self.coherence()
+        self._etape('lien', 'fait', 'battements reçus par la réplication et le management ; générations DRBD cohérentes')
+        # 2. réplication reprise, resynchronisation (ce nœud SyncTarget) jusqu'à UpToDate des deux côtés
+        self._etape('synchro', 'encours')
+        self.local = agent('ha.coupure', {'repl': False}, timeout=120)
+        seul, muet = {}, 0.0
+        while True:
+            time.sleep(1)
+            st = agent('ha.status')
+            self.local = st
+            ds = {r: (x.get('drbd') or {}) for r, x in (st.get('ressources') or {}).items()} or {'kha': st.get('drbd') or {}}
+            if all(d.get('cs') == 'Connected' and d.get('disk') == 'UpToDate' and d.get('peer_disk') == 'UpToDate'
+                   for d in ds.values()):
+                break
+            self._etape('synchro', 'encours', ', '.join(
+                f'{r} {d.get("cs")}' + (f' {d["sync"]} %' if d.get('sync') is not None else '') +
+                (f' (fin {d["finish"]})' if d.get('finish') else '') for r, d in ds.items()))
+            for r, d in ds.items():
+                seul[r] = (seul.get(r) or time.time()) if d.get('cs') == 'StandAlone' else None
+                if seul[r] and time.time() - seul[r] > 20:
+                    raise RuntimeError(f'DRBD refuse de reconnecter {r} (StandAlone : split-brain ?) ; réplication arrêtée, '
+                                       'nœud toujours en maintenance')
+            if not all(self.vivant_de(x) for x in self.voisins()):
+                muet = muet or time.time()
+                if time.time() - muet > DEAD * 3:
+                    raise RuntimeError('partenaire perdu pendant la resynchronisation : nœud toujours en maintenance')
+            else:
+                muet = 0.0
+        self._etape('synchro', 'fait', ', '.join(f'{r} UpToDate/UpToDate' for r in ds))
+        # 3. seulement maintenant : fin de la maintenance (passif éligible ; ressources préférées reprises)
+        self._etape('activation', 'encours')
+        self.en_cours = False       # le démon décide de nouveau (copie de l'état, retour des ressources préférées)
+        self.local = agent('ha.maintenance', {'on': False})
+        pref = self.preferees()
+        t0 = time.time()
+        while pref and time.time() - t0 < RETOUR + 180:
+            tenues = [r for r, x in (self.local.get('ressources') or {}).items() if x.get('role') == 'active']
+            if all(r in tenues for r in pref):
+                break
+            self._etape('activation', 'encours', 'retour de ' + ', '.join(pref) + f' après {RETOUR} s de copie à jour')
+            time.sleep(1)
+        else:
+            if pref:
+                raise RuntimeError(', '.join(pref) + ' pas revenues sur ce nœud (voir les événements) ; maintenance levée')
+        self._etape('activation', 'fait', ('sert ' + ', '.join(pref)) if pref else 'passif, prêt à prendre le relais')
+        self._proc_fin()
+
+    def preferees(self) -> list[str]:
+        return [r for r, x in (self.local.get('ressources') or {}).items() if x.get('pref') == self.c['node']]
+
+    def demander(self, x: str, req: dict) -> dict | None:
+        ips = (self.c['peer_ip'], self.c['peer_mgmt'])
+        for ip in ips:
+            try:
+                with socket.create_connection((ip, self.c['port_ha']), timeout=20) as s:
+                    s.sendall(self.sig.emballer(req) + b'\n')
+                    m = self.sig.deballer(s.makefile('rb').readline(1 << 20), f'tcp-{req.get("k")}-{ip}')
+                    if m and m.get('ok'):
+                        return m
+            except OSError:
+                continue
+        return None
+
+    def coherence(self):
+        """Avant de reprendre la réplication : ce nœud n'a rien servi pendant la maintenance (génération inchangée)
+        et sa génération DRBD courante est connue du serveur de chaque ressource (égale à sa courante, à son bitmap
+        ou à un historique : resynchronisation normale, ce nœud cible). Sinon les deux copies ont divergé
+        (split-brain) : refus, rien n'est écrasé."""
+        ici = agent('ha.gi')
+        avant = self.local.get('gen_entree') or {}
+        gen_ici = ({r: x.get('gen') for r, x in (self.local.get('ressources') or {}).items()}
+                   or {'kha': self.local.get('gen')})
+        for r, g in avant.items():
+            if r in gen_ici and g is not None and int(gen_ici[r] or 0) != int(g):
+                raise RuntimeError(f'split-brain : ce nœud a servi {r} pendant sa maintenance (génération {g} → '
+                                   f'{gen_ici[r]}) ; réplication laissée coupée, rien n\'est écrasé')
+        for r in self.ressources_locales():
+            x = self.serveur_de(r)
+            m = self.demander(x, {'k': 'gi'}) if x else None
+            if not m:
+                raise RuntimeError(f'générations DRBD de {x or "?"} illisibles : réplication laissée coupée')
+            la = (m.get('gi') or {}).get(r)
+            moi = ici.get(r)
+            if not la or not moi:
+                raise RuntimeError(f'générations DRBD de {r} illisibles : réplication laissée coupée')
+            nu = lambda u: int(u, 16) & ~1      # bit 0 : drapeau « primaire », hors identité
+            c = nu(moi[0])
+            if c == 0 or c not in {nu(u) for u in la if int(u, 16)}:
+                raise RuntimeError(f'split-brain sur {r} : copie de ce nœud ({moi[0][:8]}…) inconnue de {x} '
+                                   f'(courante {la[0][:8]}…, bitmap {la[1][:8]}…) ; les deux copies ont divergé, '
+                                   'réplication laissée coupée, rien n\'est écrasé (choisir à la main la copie à garder)')
+
+    def _reprise(self):
+        self._etape('reprise', 'encours')
+        self.local = agent('ha.reprise_arret', timeout=1800)
+        self._etape('reprise', 'fait', 'ce nœud sert ' + ', '.join(
+            [r for r, x in (self.local.get('ressources') or {}).items() if x.get('role') == 'active']
+            or (['kha'] if self.local.get('role') == 'active' else [])) + ' ; sortir ensuite les autres nœuds de maintenance')
+        self._proc_fin()
+
+    def arreter(self):
+        """Arrêt propre du cluster (bug 6) : refusé tant qu'un autre nœud n'est pas en maintenance coupée."""
+        if self.en_cours:
+            raise ValueError('une procédure de maintenance est déjà en cours : attendre sa fin')
+        manquent = [x for x in self.autres_noms() if x not in (self.local.get('pairs_coupes') or [])]
+        if manquent:
+            raise ValueError(', '.join(manquent) + ' pas en maintenance : y mettre d\'abord les autres nœuds')
+
+        def corps():
+            self._etape('services', 'encours')
+            self.local = agent('ha.arret_cluster', timeout=1800)
+            self._etape('services', 'fait', 'plus rien n\'est servi : ce nœud peut être éteint ; au redémarrage, '
+                                            '« Remettre le cluster en service » ici d\'abord')
+            self._proc_fin()
+        return self._lancer('arret', corps)
+
+
 class DemonN3(Demon):
     """3 nœuds : chaque nœud bat vers les deux autres (deux chemins chacun) ; décisions par ressource (regles_n3)."""
 
@@ -788,6 +1256,38 @@ class DemonN3(Demon):
         self.memo = json.dumps(self.memoire, sort_keys=True)
         self.mverrou = threading.Lock()     # mémoire modifiée par la réception et par l'envoi des battements
 
+    # ------------------------------------------------------------------ maintenance coupée : accès aux autres nœuds
+    def autres_noms(self) -> list[str]:
+        return list(self.autres)
+
+    def vivant_de(self, x: str) -> bool:
+        return self.vivant(x)
+
+    def hb_de(self, x: str) -> dict:
+        return self.hb[x]
+
+    def chemins_de(self, x: str) -> dict:
+        return self.vus[x]
+
+    def mode_n3(self) -> bool:
+        return True
+
+    def ceder_tout(self):
+        return self.ceder_n3()
+
+    def demander(self, x: str, req: dict) -> dict | None:
+        n = self.autres[x]
+        for ip in (n['rep_ip'], n['mgmt_ip']):
+            try:
+                with socket.create_connection((ip, self.c['port_ha']), timeout=20) as s:
+                    s.sendall(self.sig.emballer(req) + b'\n')
+                    m = self.sig.deballer(s.makefile('rb').readline(1 << 20), f'tcp-{req.get("k")}-{ip}')
+                    if m and m.get('ok'):
+                        return m
+            except OSError:
+                continue
+        return None
+
     # ------------------------------------------------------------------ réseau
     def vivant(self, x: str) -> bool:
         return time.time() - max(self.vus[x].values()) < DEAD
@@ -805,6 +1305,9 @@ class DemonN3(Demon):
             qui = self.ip_noeud.get(ip)
             if not qui:
                 continue
+            if not self.local or self.local.get('coupe_lien'):
+                continue        # maintenance, lien HA coupé volontairement : ce nœud n'écoute plus les autres
+                # (état local pas encore lu au démarrage du démon : rien n'est écouté avant de savoir si le lien est coupé)
             x, canal = qui
             m = self.sig.deballer(data, f'udp-{x}-{canal}')
             if m and m.get('k') == 'hb' and m.get('_n') == x:
@@ -828,6 +1331,9 @@ class DemonN3(Demon):
             chemins.append((u, cle))
         while True:
             l = self.local
+            if l.get('coupe_lien'):
+                time.sleep(0.3)     # maintenance, lien HA coupé volontairement : plus aucun battement
+                continue
             if not l or not l.get('ressources'):
                 time.sleep(0.2)
                 continue
@@ -845,6 +1351,7 @@ class DemonN3(Demon):
                           'pdsk': (brut.get(r) or {}).get('pdsk')}
                          for r, x in (l.get('ressources') or {}).items()},
                  'vus': {x: self.vu_il_y_a(x) for x in self.autres}, 'depuis': round(maintenant - self.depart, 1),
+                 'coupe': self.coupe_demandee, 'ack': l.get('pairs_coupes') or [], 'crepl': bool(l.get('coupe_repl')),
                  'mem': {r: dict(v) for r, v in list(self.memoire.items()) if r in RES_N3}}
             for u, cle in chemins:
                 for n in self.autres.values():
@@ -950,7 +1457,8 @@ class DemonN3(Demon):
                 'temoin_pair': (ht.get('vus') or {}).get(p) if self.vivant(t) else None,
                 'temoin_depuis': ht.get('depuis') or 0, 'temoin_res': {k: v for k, v in self.memoire.items() if k in RES_N3},
                 'demarre': maintenant - self.depart > DEAD,
-                'pret': {r: maintenant - self.pret[r]} if r in self.pret else {}}
+                'pret': {r: maintenant - self.pret[r]} if r in self.pret else {},
+                'pair_coupe': p in (l.get('pairs_coupes') or []), 'tiers_coupe': t in (l.get('pairs_coupes') or [])}
 
     def decider_n3(self):
         l = self.local
@@ -1021,7 +1529,9 @@ class DemonN3(Demon):
         while True:
             try:
                 self.local = agent('ha.status', timeout=60)
-                self.decider_n3()
+                self.suivre_coupes()
+                if not (self.en_cours or self.local.get('coupe_lien')):
+                    self.decider_n3()
             except Exception as e:
                 journal(f'boucle : {e}', syslog.LOG_WARNING)
             time.sleep(1)
@@ -1047,13 +1557,12 @@ class DemonN3(Demon):
                     'memoire': {r: v for r, v in self.memoire.items() if r in RES_N3},
                     'complet': bool(self.memoire.get('_complet')),
                     'alert': self.alerte, 'events': EVENEMENTS[-30:], 'ecart': self.ecart(),
-                    'retour': {r: round(maintenant - t, 1) for r, t in self.pret.items()}}
+                    'retour': {r: round(maintenant - t, 1) for r, t in self.pret.items()}, 'proc': self.proc,
+                    'en_cours': self.en_cours}
         if op == 'maintenance':
-            if a.get('on'):
-                return self.ceder_n3()
-            self.alerte = ''
-            return self.action('ha.maintenance', {'on': False},
-                               'sortie de maintenance : resynchronisation, puis retour automatique de la ressource de ce nœud')
+            return self.maintenance(bool(a.get('on')))
+        if op == 'arret':
+            return self.arreter()
         if op == 'switchover':
             raise ValueError('3 nœuds : chaque ressource revient seule à son nœud ; pour libérer ce nœud, le mettre en '
                              'maintenance')
