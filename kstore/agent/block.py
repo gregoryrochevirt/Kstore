@@ -168,7 +168,7 @@ def plan_iscsi(desired: DesiredState) -> list[Unit]:
         avant['dump'] = root.dump()
         _iscsi_reconcile(r, root, desired)
         fault('iscsi')
-        root.save_to_file(RTS_SAVE)
+        _sauver(root, desired)
         os.makedirs(os.path.dirname(CHAP_STAMP), exist_ok=True)
         write_atomic(CHAP_STAMP, json.dumps(chap_now), 0o600)
 
@@ -182,11 +182,59 @@ def plan_iscsi(desired: DesiredState) -> list[Unit]:
         root = r.RTSRoot()
         if avant['dump'] is not None:
             root.restore(avant['dump'], clear_existing=True, abort_on_error=False)
-            root.save_to_file(RTS_SAVE)
+            _sauver(root, desired)
         write_atomic(CHAP_STAMP, json.dumps(chap_old), 0o600)
     return [Unit('iscsi', 'Cibles iSCSI', steps, do, undo, verify,
                  impact=f'{sessions} session(s) active(s) : les LUN modifiées sont relues par les clients'
                  if sessions else '')]
+
+
+def sauvegarde_lio(cfg: dict, desired: DesiredState, differes=frozenset()) -> dict:
+    """Configuration LIO enregistrée (rejouée au démarrage par rtslib-fb-targetctl), corrigée sur deux points vus au
+    banc lot L (2026-12-24, redémarrage simultané d'une tête d'agrégat et de ses membres) :
+    - périphérique de chaque backstore « ks-<volume> » noté par son chemin stable (/dev/<groupe>/<volume>) au lieu de
+      /dev/dm-N : les numéros dm suivent l'ordre d'activation, dm-3 aurait pu désigner un autre volume ;
+    - backstores « différés » (volumes d'un agrégat, sur des LUN de membres) retirés avec les cibles qui les
+      utilisent : au démarrage leur groupe n'est pas encore actif, rtslib publiait la cible et son ACL sans LUN et le
+      client voyait son disque réduit à 64 secteurs (système de fichiers passé en lecture seule). Ces cibles sont
+      recréées par le moteur une fois l'agrégat monté (engine.retablir_blocs) ; jusque-là le client réessaie sa
+      connexion sans erreur d'E/S."""
+    vols = {BS_PREFIX + v.name: v for v in desired.volumes}
+    garder = []
+    for so in cfg.get('storage_objects', []):
+        nom = so.get('name', '')
+        if nom in differes:
+            continue
+        v = vols.get(nom)
+        dev = volume_device(v) if v is not None else None
+        if dev and so.get('dev') and os.path.realpath(so['dev']) == os.path.realpath(dev):
+            so['dev'] = dev
+        garder.append(so)
+    if 'storage_objects' in cfg:
+        cfg['storage_objects'] = garder
+    if differes and 'targets' in cfg:
+        refs = {f'/backstores/block/{n}' for n in differes}
+        cfg['targets'] = [t for t in cfg['targets']
+                          if not any(lu.get('storage_object') in refs for tpg in t.get('tpgs', [])
+                                     for lu in tpg.get('luns', []))]
+    return cfg
+
+
+def differes(desired: DesiredState) -> set[str]:
+    """Backstores des volumes posés sur un agrégat (groupe LVM dont un PV est une LUN iSCSI d'un membre), hors HA."""
+    from . import agregat
+    vgs = {v.vg for v in desired.volumes if v.vg and not ha.is_ha_vg(v.vg)}
+    loin = {g for g in vgs if agregat.vg_distante(g)}
+    return {BS_PREFIX + v.name for v in desired.volumes if v.vg in loin}
+
+
+def _sauver(root, desired: DesiredState):
+    root.save_to_file(RTS_SAVE)
+    try:
+        cfg = json.loads(read(RTS_SAVE, '{}') or '{}')
+        write_atomic(RTS_SAVE, json.dumps(sauvegarde_lio(cfg, desired, differes(desired)), indent=2), 0o600)
+    except (ValueError, OSError) as e:
+        print(f'iSCSI : configuration enregistrée non corrigée ({e})', flush=True)
 
 
 def _iscsi_reconcile(r, root, desired: DesiredState):
@@ -198,9 +246,11 @@ def _iscsi_reconcile(r, root, desired: DesiredState):
     for t in desired.iscsi_targets:
         for l in t.luns:
             name = BS_PREFIX + l.volume
-            dev = os.path.realpath(volume_device(vols[l.volume]))
+            # chemin stable (/dev/<groupe>/<volume>), jamais /dev/dm-N : la configuration enregistrée est rejouée au
+            # démarrage, où les numéros dm suivent l'ordre d'activation (agrégat : groupe activé après les membres)
+            dev = volume_device(vols[l.volume])
             so = sos.get(name)
-            if so is not None and so.udev_path != dev:
+            if so is not None and os.path.realpath(so.udev_path or '') != os.path.realpath(dev):
                 so.delete()
                 so = None
             if so is None:

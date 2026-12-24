@@ -71,6 +71,7 @@ JOURNAL = f'{VAR}/envois.json'
 UNIT_DIR = '/etc/systemd/system'
 RAPPORT = 'kstore-rapport'
 INTERVALLE = 60            # s entre deux relevés
+MARGE_VOULUE = 5           # s : opération demandée notée juste avant le relevé précédent (horloges du même nœud)
 CONFIRMER = 2              # relevés consécutifs avant d'alerter / de déclarer résolu
 SMART_TTL = 1800           # s : smartctl relancé au plus toutes les 30 min par disque
 NOMS_SECRETS = ('smtp-password', 'oauth-refresh-token', 'oauth-client-secret')
@@ -132,10 +133,58 @@ TEXTES = {
                      'Aggregate: the other head of cluster {cluster} lost a member'),
     'source': ('{title}', '{title_en}'),
 }
+# Titre de l'e-mail « résolu » (bug 4, 1.7.1) : jamais les valeurs du problème (« occupé à 90 % », « recover
+# 56.3 % »). RESOLU_MESURE : avec la valeur relevée au retour à la normale (mesures de collecte()) ; RESOLU : sans valeur
+# (objet disparu, ou état qui n'a pas de valeur utile une fois rétabli). Code absent des deux : titre du problème.
+RESOLU_MESURE = {
+    'volume_plein': ('Volume {name} occupé à {pct} % (sous le seuil de {seuil} %)',
+                     'Volume {name} {pct}% full (below the {seuil}% threshold)'),
+    'zpool_plein': ('Pool ZFS {name} occupé à {pct} % (sous le seuil de {seuil} %)',
+                    'ZFS pool {name} {pct}% full (below the {seuil}% threshold)'),
+    'pool_fin_plein': ('Pool fin {name} : données {data} %, métadonnées {meta} % (sous le seuil de {seuil} %)',
+                       'Thin pool {name}: data {data}%, metadata {meta}% (below the {seuil}% threshold)'),
+    'zpool_etat': ('Pool ZFS {name} : état {health}', 'ZFS pool {name}: state {health}'),
+    'drbd_deconnecte': ('Réplication {res} reconnectée (état {cs})', 'Replication {res} reconnected (state {cs})'),
+    'drbd_disque': ('Réplication {res} : disque local {ds}', 'Replication {res}: local disk {ds}'),
+}
+RESOLU = {
+    'volume_plein': ('Volume {name} sous le seuil de {seuil} %', 'Volume {name} below the {seuil}% threshold'),
+    'zpool_plein': ('Pool ZFS {name} sous le seuil de {seuil} %', 'ZFS pool {name} below the {seuil}% threshold'),
+    'pool_fin_plein': ('Pool fin {name} sous le seuil de {seuil} %', 'Thin pool {name} below the {seuil}% threshold'),
+    'zpool_etat': ('Pool ZFS {name} : état rétabli', 'ZFS pool {name}: state restored'),
+    'drbd_deconnecte': ('Réplication {res} reconnectée', 'Replication {res} reconnected'),
+    'drbd_disque': ('Réplication {res} : disque local à jour', 'Replication {res}: local disk up to date'),
+    'raid_degrade': ('RAID {name} : plus aucun disque manquant', 'RAID {name}: no missing disk any more'),
+    'raid_reconstruction': ('RAID {name} : reconstruction terminée', 'RAID {name}: rebuild finished'),
+    'zpool_resilver': ('Pool ZFS {name} : reconstruction (resilver) terminée', 'ZFS pool {name}: resilver finished'),
+    'zpool_erreurs': ('Pool ZFS {name} : plus d\'erreur de données signalée', 'ZFS pool {name}: no data error reported any more'),
+    'smart_echec': ('Disque {disk} : contrôle SMART de nouveau réussi', 'Disk {disk}: SMART health check passes again'),
+    'smart_degrade': ('Disque {disk} : SMART revenu à la normale', 'Disk {disk}: SMART back to normal'),
+    'disque_absent': ('Disque {disk} de nouveau présent (utilisé par {obj})', 'Disk {disk} present again (used by {obj})'),
+    'drbd_arrete': ('Réplication {res} de nouveau active', 'Replication {res} running again'),
+    'drbd_synchro': ('Réplication {res} : resynchronisation terminée', 'Replication {res}: resynchronisation finished'),
+    'cert_expire': ('Certificat de l\'interface : plus d\'expiration proche', 'Web interface certificate: no longer expiring soon'),
+    'cert_expire_passe': ('Certificat de l\'interface : plus expiré', 'Web interface certificate: no longer expired'),
+    'service_echec': ('Service {name} de nouveau en service', 'Service {name} running again'),
+    'raid_disque_panne': ('RAID {name} : plus de disque en panne ({disk})', 'RAID {name}: no faulty disk any more ({disk})'),
+    'zpool_disque': ('Pool ZFS {name} : disque {disk} rétabli', 'ZFS pool {name}: disk {disk} restored'),
+    'zpool_compteurs': ('Pool ZFS {name} : plus d\'erreur de lecture / écriture / somme de contrôle',
+                        'ZFS pool {name}: no read / write / checksum error any more'),
+    'vdo_plein': ('Volume {name} : pool VDO sous le seuil', 'Volume {name}: VDO pool below the threshold'),
+    'tache_echec': ('Tâche planifiée {name} ({job_kind} {target}) : plus en échec',
+                    'Scheduled task {name} ({job_kind} {target}): no longer failing'),
+    'tache_avert': ('Tâche planifiée {name} ({job_kind} {target}) : plus d\'avertissement',
+                    'Scheduled task {name} ({job_kind} {target}): no more warning'),
+    'assistant_echec': ('Assistant de disques {type} sur {name} : plus en échec',
+                        'Disk wizard {type} on {name}: no longer failing'),
+    'agregat_membre': ('Agrégat : membre {member} ({host}) retrouvé', 'Aggregate: member {member} ({host}) back'),
+    'agregat_pair': ('Agrégat : l\'autre tête du cluster {cluster} a retrouvé ses membres',
+                     'Aggregate: the other head of cluster {cluster} has its members back'),
+}
 MOTS = {
     'fr': {'alert': 'PROBLÈME', 'reminder': 'RAPPEL', 'resolved': 'RÉSOLU', 'event': 'ÉVÉNEMENT', 'test': 'TEST',
            'danger': 'critique', 'warn': 'avertissement', 'info': 'information', 'machine': 'Machine',
-           'probleme': 'Problème', 'gravite': 'Gravité', 'depuis': 'Depuis', 'detail': 'Détail', 'fin': 'Fin',
+           'probleme': 'Problème', 'signale': 'Problème signalé', 'etat': 'État', 'gravite': 'Gravité', 'depuis': 'Depuis', 'detail': 'Détail', 'fin': 'Fin',
            'interface': 'Interface', 'rapport_ok': 'tout est OK', 'rapport_ko': '{n} problème(s)',
            'quotidien': 'Rapport quotidien', 'hebdo': 'Rapport hebdomadaire', 'manuel': 'Rapport',
            'pied_alerte': 'Un e-mail par problème. Rappel toutes les {h} h tant qu\'il dure{res}.',
@@ -146,7 +195,7 @@ MOTS = {
            'problemes': 'Problèmes', 'sans_ha': 'pas de cluster', 'genere': 'Généré le'},
     'en': {'alert': 'PROBLEM', 'reminder': 'REMINDER', 'resolved': 'RESOLVED', 'event': 'EVENT', 'test': 'TEST',
            'danger': 'critical', 'warn': 'warning', 'info': 'information', 'machine': 'Host',
-           'probleme': 'Problem', 'gravite': 'Severity', 'depuis': 'Since', 'detail': 'Detail', 'fin': 'Ended',
+           'probleme': 'Problem', 'signale': 'Reported problem', 'etat': 'State', 'gravite': 'Severity', 'depuis': 'Since', 'detail': 'Detail', 'fin': 'Ended',
            'interface': 'Web interface', 'rapport_ok': 'all OK', 'rapport_ko': '{n} problem(s)',
            'quotidien': 'Daily report', 'hebdo': 'Weekly report', 'manuel': 'Report',
            'pied_alerte': 'One e-mail per problem. Reminder every {h} h while it lasts{res}.',
@@ -158,8 +207,8 @@ MOTS = {
 }
 
 
-def titre(p: dict, lang: str = 'fr') -> str:
-    gab = TEXTES.get(p.get('code'), ('{title}', '{title_en}'))[0 if lang == 'fr' else 1]
+def titre(p: dict, lang: str = 'fr', gabarits: dict | None = None) -> str:
+    gab = (gabarits or TEXTES).get(p.get('code'), ('{title}', '{title_en}'))[0 if lang == 'fr' else 1]
     params = dict(p.get('params') or {})
     params.setdefault('title', p.get('key', '?'))
     params.setdefault('title_en', params['title'])
@@ -168,6 +217,17 @@ def titre(p: dict, lang: str = 'fr') -> str:
         def __missing__(self, k):
             return '?'
     return gab.format_map(_D(params))
+
+
+def titre_resolu(p: dict, lang: str = 'fr') -> str:
+    """Titre du « résolu » : valeur relevée au retour à la normale (p['current'], mesures de collecte()) si elle
+    existe, sinon une phrase sans valeur ; jamais les valeurs du problème (bug 4)."""
+    code, cur = p.get('code'), p.get('current')
+    if cur and code in RESOLU_MESURE:
+        return titre(dict(p, params={**(p.get('params') or {}), **cur}), lang, RESOLU_MESURE)
+    if code in RESOLU:
+        return titre(p, lang, RESOLU)
+    return titre(p, lang)
 
 
 # =============================================================================================== secrets chiffrés
@@ -607,10 +667,13 @@ def _p(key: str, level: str, code: str, **params) -> dict:
     return {'key': key, 'level': level, 'code': code, 'params': params}
 
 
-def problemes_stockage(obs: dict, seuil: int, zstatus: dict | None = None, sync: dict | None = None) -> list[dict]:
+def problemes_stockage(obs: dict, seuil: int, zstatus: dict | None = None, sync: dict | None = None,
+                       mesures: dict | None = None) -> list[dict]:
     """RAID, ZFS, volumes et pools fins (pur : testé). zstatus : sortie de `zpool status <pool>` ; sync : % de
-    reconstruction md par nom."""
+    reconstruction md par nom. mesures (facultatif, rempli) : valeur actuelle par clé de problème, problème ou pas
+    (titre du « résolu », bug 4)."""
     out = []
+    m_ = mesures if mesures is not None else {}
     for r in (obs.get('raids') or {}).values():
         if str(r.get('degraded', '0')) not in ('0', ''):
             out.append(_p(f'raid:{r["name"]}:degrade', 'danger', 'raid_degrade', name=r['name'], degraded=r['degraded']))
@@ -619,6 +682,8 @@ def problemes_stockage(obs: dict, seuil: int, zstatus: dict | None = None, sync:
             out.append(_p(f'raid:{r["name"]}:reconstruction', 'warn', 'raid_reconstruction', name=r['name'],
                           action=r['sync_action'], pct=f' {pct} %' if pct is not None else ''))
     for z in (obs.get('zpools') or {}).values():
+        if z.get('health'):
+            m_[f'zpool:{z["name"]}:etat'] = {'name': z['name'], 'health': z['health']}
         if z.get('health') and z['health'] != 'ONLINE':
             out.append(_p(f'zpool:{z["name"]}:etat', 'danger', 'zpool_etat', name=z['name'], health=z['health']))
         st = (zstatus or {}).get(z['name']) or ''
@@ -629,6 +694,7 @@ def problemes_stockage(obs: dict, seuil: int, zstatus: dict | None = None, sync:
             out.append(_p(f'zpool:{z["name"]}:erreurs', 'danger', 'zpool_erreurs', name=z['name'], detail=m[1].strip()))
         if z.get('size') and z.get('alloc') is not None:
             pct = round(z['alloc'] * 100 / z['size'])
+            m_[f'zpool:{z["name"]}:plein'] = {'name': z['name'], 'pct': pct, 'seuil': seuil}
             if pct >= seuil:
                 out.append(_p(f'zpool:{z["name"]}:plein', 'danger' if pct >= 95 else 'warn', 'zpool_plein',
                               name=z['name'], pct=pct, seuil=seuil))
@@ -640,6 +706,7 @@ def problemes_stockage(obs: dict, seuil: int, zstatus: dict | None = None, sync:
         if u is None or not size:
             continue
         pct = round(u * 100 / size)
+        m_[f'volume:{v["name"]}:plein'] = {'name': v['name'], 'pct': pct, 'seuil': seuil}
         if pct >= seuil:
             out.append(_p(f'volume:{v["name"]}:plein', 'danger' if pct >= 95 else 'warn', 'volume_plein',
                           name=v['name'], pct=pct, seuil=seuil))
@@ -648,9 +715,10 @@ def problemes_stockage(obs: dict, seuil: int, zstatus: dict | None = None, sync:
         if not tp:
             continue
         d, m = round(tp.get('data_percent') or 0), round(tp.get('metadata_percent') or 0)
+        m_[f'thin:{vg["name"]}:plein'] = {'name': f'{vg["name"]}/{tp["name"]}', 'data': d, 'meta': m, 'seuil': seuil}
         if max(d, m) >= seuil:
             out.append(_p(f'thin:{vg["name"]}:plein', 'danger' if max(d, m) >= 95 else 'warn', 'pool_fin_plein',
-                          name=f'{vg["name"]}/{tp["name"]}', data=d, meta=m))
+                          name=f'{vg["name"]}/{tp["name"]}', data=d, meta=m, seuil=seuil))
     return out
 
 
@@ -708,10 +776,14 @@ def _ressources_ha(st: dict) -> dict:
     return {'kha': {'role': st.get('role'), 'drbd': st.get('drbd') or {}}}
 
 
-def problemes_ha(st: dict, avant: dict | None, node: str) -> tuple[list[dict], dict]:
+def problemes_ha(st: dict, avant: dict | None, node: str, depuis: float | None = None,
+                mesures: dict | None = None) -> tuple[list[dict], dict]:
     """DRBD arrêté / déconnecté / disque non à jour / resynchronisation ; bascule (rôle d'une ressource changé).
     Maintenance coupée (lot G) : réplication coupée volontairement ici (coupe_repl) ou pair noté en maintenance coupée
-    (pairs_coupes) → ni « déconnectée » ni « disque non à jour » (aucun e-mail pendant une maintenance voulue)."""
+    (pairs_coupes) → ni « déconnectée » ni « disque non à jour » (aucun e-mail pendant une maintenance voulue).
+    Bascule voulue (V13, 1.7.1) : pas d'événement « Bascule HA » quand le démon kstore-ha a noté une opération
+    demandée (maintenance, « Basculer vers », arrêt / reprise du cluster, ici ou sur un autre nœud) depuis le relevé
+    précédent (depuis) : st['volontaire_t'] ; une panne réelle (aucune opération demandée) est toujours signalée."""
     out = []
     roles = {}
     coupe = bool(st.get('coupe_repl') or st.get('pairs_coupes'))
@@ -722,15 +794,19 @@ def problemes_ha(st: dict, avant: dict | None, node: str) -> tuple[list[dict], d
             out.append(_p(f'drbd:{r}:arrete', 'danger', 'drbd_arrete', res=r))
             continue
         cs, ds = d.get('cs') or '?', d.get('disk') or '?'
+        if mesures is not None:                   # valeurs actuelles pour le titre du « résolu » (bug 4)
+            mesures[f'drbd:{r}:deconnecte'] = {'res': r, 'cs': cs}
+            mesures[f'drbd:{r}:disque'] = {'res': r, 'ds': ds}
         if cs in ('SyncSource', 'SyncTarget', 'PausedSyncS', 'PausedSyncT'):
             out.append(_p(f'drbd:{r}:synchro', 'warn', 'drbd_synchro', res=r, pct=d.get('sync', '?')))
         elif cs != 'Connected' and not coupe:
             out.append(_p(f'drbd:{r}:deconnecte', 'danger', 'drbd_deconnecte', res=r, cs=cs))
         if ds not in ('UpToDate', '?') and cs not in ('SyncTarget', 'PausedSyncT') and not coupe:
             out.append(_p(f'drbd:{r}:disque', 'danger', 'drbd_disque', res=r, ds=ds))
+    voulue = depuis is not None and float(st.get('volontaire_t') or 0) >= depuis - MARGE_VOULUE
     for r, role in roles.items():
         old = (avant or {}).get(r)
-        if old and role and old != role:
+        if old and role and old != role and not voulue:
             ev = _p(f'ha:{r}:bascule:{int(time.time())}', 'warn', 'ha_bascule', res=r, old=old, new=role, node=node)
             ev['event'] = True
             out.append(ev)
@@ -910,8 +986,9 @@ def smart_cache(disks: list[dict]) -> dict:
     return out
 
 
-def collecte(applied: DesiredState, etat: dict | None = None) -> tuple[list[dict], dict]:
-    """Tous les problèmes actuels ; renvoie aussi les rôles HA relevés (détection de bascule)."""
+def collecte(applied: DesiredState, etat: dict | None = None, mesures: dict | None = None) -> tuple[list[dict], dict]:
+    """Tous les problèmes actuels ; renvoie aussi les rôles HA relevés (détection de bascule). mesures (facultatif,
+    rempli) : valeurs actuelles par clé, pour le titre du « résolu »."""
     from . import agregat, ha, maintenance, storage, system
     cfg = applied.alerts
     seuil = cfg.volume_pct if cfg else 85
@@ -928,7 +1005,7 @@ def collecte(applied: DesiredState, etat: dict | None = None) -> tuple[list[dict
 
     def stock():
         obs = storage.observe()
-        probs.extend(problemes_stockage(obs, seuil, _zstatus(obs), _sync_md(obs)))
+        probs.extend(problemes_stockage(obs, seuil, _zstatus(obs), _sync_md(obs), mesures))
 
     def dsk():
         dks = storage.disks()
@@ -938,7 +1015,8 @@ def collecte(applied: DesiredState, etat: dict | None = None) -> tuple[list[dict
 
     def hav():
         nonlocal roles
-        p, roles = problemes_ha(ha.status(), (etat or {}).get('ha_roles'), _nom_machine())
+        p, roles = problemes_ha(ha.status(), (etat or {}).get('ha_roles'), _nom_machine(), (etat or {}).get('ha_roles_t'),
+                                  mesures)
         probs.extend(p)
     essai('stockage', stock)
     essai('disques', dsk)
@@ -955,8 +1033,10 @@ def collecte(applied: DesiredState, etat: dict | None = None) -> tuple[list[dict
 
 
 # =============================================================================================== anti-spam
-def decider(etat: dict, probs: list[dict], now: float, cfg: Alertes | None) -> list[dict]:
-    """Met à jour le suivi des problèmes et renvoie les envois à faire : alert | reminder | resolved | event (pur)."""
+def decider(etat: dict, probs: list[dict], now: float, cfg: Alertes | None, mesures: dict | None = None) -> list[dict]:
+    """Met à jour le suivi des problèmes et renvoie les envois à faire : alert | reminder | resolved | event (pur).
+    mesures : valeurs actuelles par clé (collecte()) ; un « résolu » porte la valeur du retour à la normale
+    (problem['current']) et le problème tel qu'il a été signalé (problem['reported'])."""
     suivi = etat.setdefault('problems', {})
     evts = etat.setdefault('events', [])
     actions = []
@@ -988,8 +1068,10 @@ def decider(etat: dict, probs: list[dict], now: float, cfg: Alertes | None) -> l
         e['missing'] = e.get('missing', 0) + 1
         if e['missing'] >= CONFIRMER:
             if e.get('notified_at') is not None and (cfg.resolved if cfg else True):
-                actions.append({'kind': 'resolved', 'key': k, 'problem': {'key': k, 'level': e.get('level'),
-                                                                          'code': e.get('code'), 'params': e.get('params')}})
+                actions.append({'kind': 'resolved', 'key': k, 'problem': {
+                    'key': k, 'level': e.get('notified_level') or e.get('level'), 'code': e.get('code'),
+                    'params': e.get('params'), 'reported': e.get('notified_params') or e.get('params'),
+                    'current': (mesures or {}).get(k)}})
             else:
                 suivi.pop(k)
     return actions
@@ -1012,6 +1094,7 @@ def apres_envoi(etat: dict, action: dict, now: float, envoye: bool = True):
             e['reminders'] = e.get('reminders', 0) + 1
         e['notified_at'] = now
         e['notified_level'] = action['problem']['level']
+        e['notified_params'] = action['problem'].get('params') or {}
 
 
 # =============================================================================================== contenu des e-mails
@@ -1028,17 +1111,22 @@ def courriel_alerte(cfg: Alertes, action: dict, suivi: dict | None) -> tuple[str
     lg = cfg.lang
     w = MOTS[lg]
     p = action['problem']
-    t = titre(p, lg)
+    resolu = action['kind'] == 'resolved'
+    t = titre_resolu(p, lg) if resolu else titre(p, lg)
     host = _nom_machine()
     sujet = f'[kstore {host}] {w[action["kind"]]} : {t}' if lg == 'fr' else f'[kstore {host}] {w[action["kind"]]}: {t}'
-    lignes = [f'{w["machine"]} : {host} (kstore {__version__})', f'{w["probleme"]} : {t}',
-              f'{w["gravite"]} : {w.get(p.get("level") or "info", p.get("level"))}']
+    lignes = [f'{w["machine"]} : {host} (kstore {__version__})']
+    if resolu:       # état au retour à la normale, puis le problème tel qu'il avait été signalé
+        lignes += [f'{w["etat"]} : {t}', f'{w["signale"]} : {titre(dict(p, params=p.get("reported") or p.get("params")), lg)}']
+    else:
+        lignes.append(f'{w["probleme"]} : {t}')
+    lignes.append(f'{w["gravite"]} : {w.get(p.get("level") or "info", p.get("level"))}')
     if suivi and suivi.get('first'):
         lignes.append(f'{w["depuis"]} : {_date(suivi["first"])}')
     if action['kind'] == 'resolved':
         lignes.append(f'{w["fin"]} : {_date(time.time())}')
     det = (p.get('params') or {}).get('detail')
-    if det:
+    if det and not resolu:
         lignes.append(f'{w["detail"]} : {det}')
     lien = _lien()
     if lien:
@@ -1200,11 +1288,13 @@ def cycle(now: float | None = None) -> dict:
     cfg = applied.alerts
     with _lock:
         etat = _etat_lire()
-    probs, roles = collecte(applied, etat)
+    mesures: dict = {}
+    probs, roles = collecte(applied, etat, mesures)
     with _lock:
         etat = _etat_lire()
         etat['ha_roles'] = roles
-        actions = decider(etat, probs, now, cfg)
+        etat['ha_roles_t'] = now
+        actions = decider(etat, probs, now, cfg, mesures)
         _etat_ecrire(etat)
     to = destinataires(cfg, 'alerts') if cfg and cfg.enabled else []
     envoyes, echecs = 0, []

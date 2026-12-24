@@ -13,7 +13,7 @@ mod ui;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-const AIDE: &str = "kstore-config 1.7.0 — fichier de configuration de kstore (AGPL-3.0-or-later)
+const AIDE: &str = "kstore-config 1.7.1 — fichier de configuration de kstore (AGPL-3.0-or-later)
 
 Usage :
   kstore-config [ui] [--port N] [--no-browser]   interface locale (formulaires par section)

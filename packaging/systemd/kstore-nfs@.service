@@ -1,0 +1,18 @@
+[Unit]
+Description=kstore — serveur NFS de la ressource haute disponibilité %i (identité NFS propre, espace de noms réseau)
+# Lancée et arrêtée par le moteur (kstore-agent) quand ce nœud prend ou rend la ressource : jamais au démarrage.
+# Voir kstore/nfsinst.py et README, « Haute disponibilité » (bug 8 : identité NFS 4.1 distincte par ressource).
+# Arrêt de la machine (ordre inverse) : instance arrêtée avant la coupure DRBD, le moteur et le réseau.
+After=network.target kstore-agent.service kstore-drbd-arret.service
+ConditionPathExists=/etc/kstore/nfs/%i/instance.json
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/python3 -m kstore.nfsinst lancer %i
+ExecStopPost=/usr/bin/python3 -m kstore.nfsinst reseau-demonter %i
+TimeoutStartSec=60
+TimeoutStopSec=60
+KillMode=mixed
+Restart=on-failure
+RestartSec=2

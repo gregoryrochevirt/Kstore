@@ -66,7 +66,8 @@ rollback if something fails.
 
 **High availability**
 - **Active / passive**: two nodes, synchronous block replication (DRBD, protocol C), floating storage address,
-  automatic failover after 10 s, replacement of a lost node.
+  automatic failover after 5 s of silence, replacement of a lost node. A cluster only serves its replicated disk:
+  local storage (RAID, LVM group or ZFS pool on a non-replicated disk) is refused when creating or joining a cluster.
 - **Step-by-step maintenance mode**: switchover, then clean stop of the replication, then of the HA link (the
   other node keeps serving without alerts); on exit, HA link first, then resynchronisation, and only then the node
   is back in service. A whole cluster can also be stopped and restarted cleanly. DRBD tuning is adjustable and
@@ -88,7 +89,9 @@ rollback if something fails.
   problem, reminders, "resolved" e-mail, and a scheduled daily or weekly report. **Prometheus metrics** on
   `/metrics` (token protected).
 - **USB key edition**: read-only system running in RAM, configuration written only when it changes (about 2 MB per
-  hour measured), A/B system images with automatic return to the previous one if an update does not boot.
+  hour measured), A/B system images with automatic return to the previous one if an update does not boot. kstore and Debian updates
+  (`apt upgrade`) are done from the Updates page, which builds the new image; an `apt` run by hand lives only in RAM
+  and is gone after a reboot.
 - **QNAP TS-x59 Pro / Pro+** support: front LCD and buttons, status and bay LEDs, fan control from CPU / board / disk
   temperatures, buzzer on critical alerts. On any other machine this service stays inactive.
 - Web interface in **English and French** (per-user choice, browser language by default).

@@ -319,12 +319,49 @@ def verifier_aa(desired: DesiredState):
         if len(rs) > 1:
             raise PlanError(f'groupe {vg.name} : disques de plusieurs ressources (A, B ou locaux) — un groupe répliqué '
                             'vit sur une seule ressource')
+    if desired.s3 and desired.s3.address not in ('0.0.0.0', '::'):
+        raise PlanError('actif / actif : passerelle S3 sur toutes les adresses (0.0.0.0) — chaque bucket est servi par '
+                        'l\'adresse de la ressource qui porte son volume')
     vr = _vols_par_res(desired)
     for nom, objs in ([(t.iqn, [l.volume for l in t.luns]) for t in desired.iscsi_targets] +
                       [(s.nqn, [n.volume for n in s.namespaces]) for s in desired.nvme_subsystems]):
         rs = {vr.get(v) for v in objs}
         if len(rs) > 1:
             raise PlanError(f'{nom} : volumes de plusieurs ressources (A et B) — une cible par ressource')
+
+
+def stockage_local(desired: DesiredState) -> list[str]:
+    """Bug 12 (1.7.1) : stockage de l'état désiré qui ne vit pas sur une ressource répliquée (DRBD) — RAID mdadm,
+    groupe LVM ou pool ZFS sur un disque local, volume sur un disque entier, un RAID ou un JBOD mergerfs. L'état est
+    commun aux nœuds d'un cluster : l'autre nœud n'a pas ces disques et ne peut pas reprendre (« disque … absent »),
+    et retirer ces objets de l'état fait refuser la reprise par le nœud qui les porte (« opérations destructives »).
+    Comme Synology High Availability (stockage identique exigé, pool non pris en charge à retirer avant la création)
+    ou un cluster de basculement Windows (un disque vu d'un seul nœud n'est pas un disque du cluster), un cluster
+    kstore ne sert que le disque répliqué : ce stockage est refusé à la création, à l'ajout d'un nœud et ensuite."""
+    out = [f'RAID {r.name}' for r in desired.raids]
+    out += [f'LVM {vg.name}' for vg in desired.volume_groups if any(not _res_pv(p) for p in vg.pvs)]
+    out += [f'ZFS {z.name}' for z in desired.zpools
+            if any(not _res_pv(d) for d in z.disks + z.spares + z.cache + z.log)]
+    out += [f'volume {v.name}' for v in desired.volumes if v.disk or v.md or v.jbod or v.cache]
+    return out
+
+
+def refuser_stockage_local(desired: DesiredState, quand: str):
+    """Création ou ajout d'un nœud : refus clair, rien n'est modifié (quand : « créer » / « rejoindre »)."""
+    loc = stockage_local(desired)
+    if loc:
+        raise PlanError(f'stockage local hors du disque répliqué : {", ".join(loc)} — un cluster ne sert que le disque '
+                        f'répliqué, l\'autre nœud ne pourrait pas reprendre ; supprimer ces objets (page Stockage) avant '
+                        f'de {quand} le cluster. Rien n\'a été modifié.')
+
+
+def verifier_ajout_local(desired: DesiredState, avant: DesiredState):
+    """Cluster en service : pas de nouveau stockage local dans l'état commun (un objet déjà présent avant la 1.7.1
+    reste accepté pour pouvoir être supprimé)."""
+    nouveaux = sorted(set(stockage_local(desired)) - set(stockage_local(avant)))
+    if nouveaux:
+        raise PlanError(f'stockage local hors du disque répliqué : {", ".join(nouveaux)} — un cluster ne sert que le '
+                        'disque répliqué, l\'autre nœud ne pourrait pas reprendre')
 
 
 def filtre(desired: DesiredState, held: set[str], maitre: bool) -> DesiredState:
@@ -356,14 +393,18 @@ def filtre(desired: DesiredState, held: set[str], maitre: bool) -> DesiredState:
         'storage_jobs': [j for j in desired.storage_jobs
                          if (j.target in zps_ok) or (maitre and j.target in {r.name for r in desired.raids})],
         'snapshot_policies': [p for p in desired.snapshot_policies if p.volume in noms],
-        # passerelle S3 et réception de réplications : un seul service, sur le porteur de la configuration (buckets
-        # des volumes qu'il sert) ; réplications sortantes : avec leur volume
+        # passerelle S3 (V1, 1.7.1) : sur chaque nœud qui sert le volume d'au moins un bucket (et sur le porteur de la
+        # configuration), avec les seuls buckets de ses volumes ; un bucket se joint par l'adresse de la ressource qui
+        # porte son volume et la suit à la bascule. Avant : porteur seulement, un bucket d'un volume de B servi par
+        # l'autre nœud n'était servi nulle part (NoSuchBucket sur A, rien sur B, banc 2026-12-24 21:18).
         's3': desired.s3.model_copy(update={'buckets': [b for b in desired.s3.buckets if b.volume in noms]})
-        if desired.s3 and maitre else None,
+        if desired.s3 and (maitre or any(b.volume in noms for b in desired.s3.buckets)) else None,
+        # réplications sortantes : avec leur volume ; réception : sur le nœud qui sert son volume ou son pool (porteur
+        # de la configuration si ni l'un ni l'autre)
         'replications': [r for r in desired.replications if r.volume in noms],
-        'repl_recv': desired.repl_recv if maitre and desired.repl_recv and (
-            not desired.repl_recv.volume or desired.repl_recv.volume in noms) and (
-            not desired.repl_recv.zpool or desired.repl_recv.zpool in zps_ok) else None})
+        'repl_recv': desired.repl_recv if desired.repl_recv and (
+            (desired.repl_recv.volume in noms) if desired.repl_recv.volume else
+            (desired.repl_recv.zpool in zps_ok) if desired.repl_recv.zpool else maitre) else None})
 
 
 def part_locale(desired: DesiredState, held: set[str] | None = None) -> DesiredState:
@@ -669,8 +710,9 @@ def _res_text(c: dict, key: str, r: str = RES) -> str:
     m, port = MINORS[r], _rc(c, r)['port']
     return (f'# Généré par kstore (haute disponibilité) — ne pas modifier à la main.\n'
             f'resource {r} {{\n'
-            # ping-int 3 s / ping-timeout 1 s : DRBD constate la perte du pair en ~4 s, avant le délai de 10 s du démon
-            f'  net {{ protocol C; cram-hmac-alg sha256; shared-secret "{key}"; ping-int 3; ping-timeout 10;\n'
+            # ping-int 2 s / ping-timeout 1 s : DRBD constate la perte du pair en 3 s au plus, avant le délai de 5 s du
+            # démon en actif / passif (kstore/had.py, DEAD_AP ; 3 s / 10 s avant le lot L du 2026-12-24)
+            f'  net {{ protocol C; cram-hmac-alg sha256; shared-secret "{key}"; ping-int 2; ping-timeout 10;\n'
             f'        after-sb-0pri discard-zero-changes; after-sb-1pri discard-secondary; after-sb-2pri disconnect;\n'
             f'       {_drbd_opts("net")} }}\n'
             # resynchronisation : régulateur dynamique de DRBD (c-plan-ahead) avec des plafonds adaptés aux liens
@@ -728,6 +770,10 @@ def jeton(c: dict) -> str:
                   'port_drbd': c['port_drbd'], 'port_ha': c['port_ha'], 'peer_host': socket.gethostname(), 'key': key}
     if mode(c) == 'aa':
         vu_du_pair.update({k: c[k] for k in ('mode', 'vip_b', 'port_drbd_b', 'temoin', 'port_temoin', 'pref_a')})
+    else:   # taille de la copie de ce nœud (LV drbd) : le nœud qui rejoint refuse avant d'effacer si la sienne est plus petite
+        t = _taille(_backing(c))
+        if t:
+            vu_du_pair['copie'] = t
     if c.get('remplace'):
         vu_du_pair['remplace'] = c['remplace']
     return base64.urlsafe_b64encode(json.dumps(vu_du_pair).encode()).decode()
@@ -748,6 +794,9 @@ def setup(params: dict, confirm: list[str], actor: str) -> dict:
     Le disque désigné est effacé (confirmation par son chemin)."""
     if enabled():
         raise PlanError('haute disponibilité déjà configurée sur ce nœud')
+    if params.get('mode') in ('creer', 'rejoindre'):
+        from . import engine
+        refuser_stockage_local(engine.applied(), 'créer' if params.get('mode') == 'creer' else 'rejoindre')
     if (params.get('mode') == 'creer' and params.get('cluster_mode') == 'n3') or \
             (params.get('mode') == 'rejoindre' and lire_jeton(str(params.get('jeton', ''))).get('mode') == 'n3'):
         return _setup_n3(params, confirm, actor)
@@ -777,6 +826,7 @@ def setup(params: dict, confirm: list[str], actor: str) -> dict:
         if role == 'mgmt':
             mgmt_ip = str(ipaddress.ip_interface(str(v['address'])).ip)
     _replication(params, base, actor)
+    network.stockage_ha(str(base.get('iface') or ''), actor)
     base.pop('_jeton', None)
     c = _valider(base)
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,62}', peer_host):
@@ -786,6 +836,13 @@ def setup(params: dict, confirm: list[str], actor: str) -> dict:
     if c['mgmt_ip'] not in [str(ipaddress.ip_interface(a).ip) for a in _adresses(c['mgmt_iface'])]:
         raise PlanError(f'{c["mgmt_ip"]} n\'est pas une adresse de {c["mgmt_iface"]}')
     rs = ressources(c)
+    if mode == 'rejoindre' and isinstance(j.get('copie'), int) and len(rs) == 1:
+        est = estimation_lv([(_taille(x) or 0, _debut_donnees(x)) for x in _disques_res(c, RES)])
+        if est < j['copie']:
+            g = lambda x: f'{x / 2**30:.2f}'.replace('.', ',')    # noqa: E731
+            raise PlanError(f'copie de ce nœud trop petite : {g(est)} Gio pour {g(j["copie"])} Gio sur '
+                            f'{c["peer"]} (DRBD refuserait la connexion) ; ajouter un membre à cette tête (page '
+                            'Agrégation) ou choisir un disque plus grand. Rien n\'a été effacé.')
     for r in rs:
         d = _rc(c, r)['disk']
         if d not in confirm:
@@ -944,11 +1001,19 @@ def _setup_n3(params: dict, confirm: list[str], actor: str) -> dict:
     base['local_ip'] = str(moi.get('rep_ip', ''))
     base['_jeton'] = True       # l'adresse de réplication de ce nœud est fixée par la liste des nœuds
     _replication(params, base, actor)
+    network.stockage_ha(str(base.get('iface') or ''), actor)
     base.pop('_jeton', None)
     c = _valider_n3(base)
     if c['mgmt_ip'] not in [str(ipaddress.ip_interface(a).ip) for a in _adresses(c['mgmt_iface'])]:
         raise PlanError(f'adresse de management {c["mgmt_ip"]} : absente de {c["mgmt_iface"]}')
     rs = ressources(c)
+    if mode == 'rejoindre' and isinstance(j.get('copie'), int) and len(rs) == 1:
+        est = estimation_lv([(_taille(x) or 0, _debut_donnees(x)) for x in _disques_res(c, RES)])
+        if est < j['copie']:
+            g = lambda x: f'{x / 2**30:.2f}'.replace('.', ',')    # noqa: E731
+            raise PlanError(f'copie de ce nœud trop petite : {g(est)} Gio pour {g(j["copie"])} Gio sur '
+                            f'{c["peer"]} (DRBD refuserait la connexion) ; ajouter un membre à cette tête (page '
+                            'Agrégation) ou choisir un disque plus grand. Rien n\'a été effacé.')
     for r in rs:
         d = _rc(c, r)['disk']
         if d not in confirm:
@@ -1078,6 +1143,7 @@ def reseau(params: dict, actor: str) -> dict:
         if role == 'mgmt':
             mgmt_ip = str(ipaddress.ip_interface(str(v['address'])).ip)
     _replication(params, base, actor)
+    network.stockage_ha(str(base.get('iface') or ''), actor)
     if base['local_ip'] != c['local_ip'] and not _iface_de_ip(base['local_ip']):
         raise PlanError(f'adresse de réplication {base["local_ip"]} configurée sur aucune interface')
     n = _valider(base)
@@ -1252,14 +1318,21 @@ def _reseau_rep(c: dict, rep: str) -> str:
     return ''
 
 
-def _ip_de(iface: str) -> str:
-    p = run(['ip', '-j', '-4', 'addr', 'show', 'dev', iface], check=False, quiet=True)
-    try:
-        for a in json.loads(p.stdout)[0]['addr_info']:
-            return a['local']
-    except (ValueError, IndexError, KeyError):
-        pass
-    raise PlanError(f'aucune adresse IPv4 sur {iface}')
+ATTENTE_DHCP = 30      # s : bail DHCP repris après un « netplan apply » (bug 1)
+
+
+def _ip_de(iface: str, attente: float = ATTENTE_DHCP) -> str:
+    """Première adresse IPv4 de l'interface (hors adresses du cluster). Management en DHCP (bug 1, 2026-12-23) :
+    un « netplan apply » (VLAN, réseau de réplication créés juste avant) fait redemander le bail à systemd-networkd ;
+    l'adresse disparaît quelques secondes. On l'attend (attente s) au lieu de refuser tout de suite."""
+    fin = time.monotonic() + attente
+    while True:
+        a = _adresses(iface)
+        if a:
+            return str(ipaddress.ip_interface(a[0]).ip)
+        if time.monotonic() >= fin:
+            raise PlanError(f'aucune adresse IPv4 sur {iface}')
+        time.sleep(0.5)
 
 
 def _chgrp_kstore(path: str):
@@ -1388,7 +1461,13 @@ def drbd(r: str = RES) -> dict:
 def status() -> dict:
     c = conf()
     if not c:
-        return {'enabled': False, 'temoin': temoin_status()}
+        from . import engine
+        try:
+            loc = stockage_local(engine.applied())
+        except Exception:
+            loc = []
+        # bug 12 : stockage local affiché par la page avant l'assistant (création et ajout refusés tant qu'il existe)
+        return {'enabled': False, 'temoin': temoin_status(), 'stockage_local': loc}
     st = state()
     if mode(c) == 'n3':
         return _status_n3(c, st)
@@ -1411,7 +1490,65 @@ def status() -> dict:
             'liens': {'mgmt': _lien(c['mgmt_iface']), 'st': _lien(c['iface']), 'rep': _lien(rep)},
             # toutes les interfaces par rôle (page Réseau) : une 2e carte de réplication, de stockage ou de management
             # apparaît sur le schéma (2026-12-20)
-            'roles': _roles(), 'mode': mode(c), **_maint_status(st), **(_status_aa(c, st) if mode(c) == 'aa' else {})}
+            'roles': _roles(), 'mode': mode(c), **_maint_status(st), **(_status_aa(c, st) if mode(c) == 'aa' else {}),
+            # clients connectés à l'adresse du cluster (actif / passif) : accusés « tickle » du pair qui la reprendrait
+            **({'conns': connexions(c, RES)} if mode(c) != 'aa' and vip else {})}
+
+
+_CONNS: dict[str, tuple[float, list]] = {}
+
+
+def connexions(c: dict, r: str) -> list[list]:
+    """Clients TCP connectés à l'adresse de r (NFS, SMB, iSCSI, NVMe/TCP) : [[ip, port client, port serveur]],
+    relevés au plus toutes les 5 s. Envoyés au pair dans les battements : s'il reprend l'adresse après une panne, il
+    leur envoie un accusé « tickle » (kstore.tickle) pour qu'ils se reconnectent sans attendre leur retransmission TCP.
+    Instance NFS de la ressource (actif / actif) : ses connexions sont dans son espace de noms réseau."""
+    from .. import nfsinst, tickle
+    t, v = _CONNS.get(r, (0.0, []))
+    if time.time() - t < 5:
+        return v
+    vip = _rc(c, r)['vip']
+    p = run(['ss', '-Htn', 'state', 'established'], check=False, quiet=True)
+    v = tickle.lire_ss(p.stdout or '', vip)
+    if multi(c) and nfsinst.pid(r):
+        try:
+            q = nfsinst.dans(r, ['ss', '-Htn', 'state', 'established'], check=False)
+            v += [x for x in tickle.lire_ss(q.stdout or '') if x not in v]
+        except (OSError, RuntimeError):
+            pass
+    v = v[:tickle.MAX]
+    _CONNS[r] = (time.time(), v)
+    return v
+
+
+def _chatouiller(r: str, conns) -> None:
+    """Adresse de r posée ici : accusés « tickle » aux clients que le pair servait (bascule sur panne)."""
+    from .. import tickle
+    if not conns:
+        return
+    vip = _rc(conf(), r)['vip']
+    try:
+        n = tickle.envoyer(vip, conns)
+        m = (f'haute disponibilité : {len(tickle.valides(conns))} client(s) de {r} relancé(s) (accusés tickle, '
+             f'{n} segments)')
+    except OSError as e:
+        m = f'haute disponibilité : accusés tickle de {r} non envoyés : {e}'
+    log(m)
+    import syslog
+    syslog.syslog(syslog.LOG_NOTICE, m)      # trace dans le journal (les messages log() vont à l'appelant)
+
+
+VOLONTAIRE = '/run/kstore-ha/volontaire'   # écrit par le démon kstore-ha : dernière opération HA demandée vue
+
+
+def volontaire_t() -> float:
+    """Heure (epoch) à laquelle le démon kstore-ha a vu pour la dernière fois une opération demandée en cours
+    (maintenance, bascule « Basculer vers », arrêt / reprise du cluster, ici ou sur un autre nœud) ; 0 sinon. Lu par
+    les alertes : une bascule voulue n'envoie pas d'e-mail « Bascule HA » (V13)."""
+    try:
+        return float(json.loads(read(VOLONTAIRE, '{}') or '{}').get('t') or 0)
+    except (ValueError, TypeError, AttributeError):
+        return 0.0
 
 
 def _maint_status(st: dict) -> dict:
@@ -1421,7 +1558,7 @@ def _maint_status(st: dict) -> dict:
     ou quand pairs_coupes n'est pas vide."""
     return {'coupe_repl': bool(st.get('coupe_repl')), 'coupe_lien': bool(st.get('coupe_lien')),
             'pairs_coupes': list(st.get('pairs_coupes') or []), 'arret': bool(st.get('arret')),
-            'gen_entree': st.get('gen_entree') or {}}
+            'gen_entree': st.get('gen_entree') or {}, 'volontaire_t': volontaire_t()}
 
 
 def _agregat_ok(c: dict) -> bool | None:
@@ -1429,6 +1566,132 @@ def _agregat_ok(c: dict) -> bool | None:
         return None
     from . import agregat
     return agregat.membres_ok()
+
+
+def commandes_agrandissement(vg: str, byid: str) -> list[list[str]]:
+    """LUN d'un nouveau membre ajoutée au groupe local de « kha » : PV, groupe étendu, LV « drbd » sur toute la place."""
+    return [['wipefs', '-a', byid], ['pvcreate', '-y', byid], ['vgextend', vg, byid],
+            ['lvextend', '-l', '+100%FREE', f'{vg}/drbd']]
+
+
+def estimation_lv(disques: list[tuple[int, int]], etendue: int = 4 * 2**20) -> int:
+    """Taille du LV drbd que pvcreate + vgcreate + lvcreate -l 100%FREE donneront sur ces disques, chacun donné par
+    (taille, début des données) : étendues de 4 Mio (réglage LVM par défaut). Banc lot L (2026-12-24) : un second
+    nœud plus petit que le premier effaçait son disque puis DRBD refusait la connexion en boucle (« The peer's disk
+    size is too small »)."""
+    return sum(max(0, (t - debut) // etendue) * etendue for t, debut in disques)
+
+
+def _debut_donnees(dev: str) -> int:
+    """Début des données d'un PV créé par pvcreate : aligné sur optimal_io_size du périphérique s'il est donné, 1 Mio
+    sinon (data_alignment_detection de lvm.conf ; LUN LIO : 32 Mio, relevé au banc : pe_start 33550336)."""
+    nom = os.path.basename(os.path.realpath(dev))
+    try:
+        opt = int((read(f'/sys/class/block/{nom}/queue/optimal_io_size', '0') or '0').strip())
+    except ValueError:
+        opt = 0
+    return max(2**20, opt)
+
+
+def _taille_apres(dev: str, avant: int | None, delai: float = 10.0) -> int | None:
+    """Taille du périphérique DRBD après « drbdadm resize » : la commande rend la main avant que le noyau publie la
+    nouvelle taille (banc lot L, 2026-12-24 : bouton « Agrandir le disque répliqué » affichant « 20,0 Gio → 20,0 Gio »
+    alors que DRBD passait à 39 Gio). Attend au plus `delai` secondes un changement ; sinon la taille du moment
+    (la copie du pair, plus petite, peut borner l'agrandissement)."""
+    fin = time.time() + delai
+    t = _taille(dev)
+    while t == avant and time.time() < fin:
+        time.sleep(0.25)
+        t = _taille(dev)
+    return t
+
+
+def _taille(dev: str) -> int | None:
+    """Taille d'un périphérique bloc, lue dans /sys (un périphérique DRBD Secondary ne s'ouvre pas : blockdev échoue)."""
+    try:
+        with open(f'/sys/class/block/{os.path.basename(os.path.realpath(dev))}/size') as fh:
+            return int(fh.read().strip()) * 512
+    except (OSError, ValueError):
+        return None
+
+
+def agrandir_agregat(byid: str, actor: str = '?') -> dict:
+    """Agrégat déjà en HA (actif / passif) : la LUN d'un nouveau membre agrandit la copie locale de « kha » à chaud,
+    suivant le guide DRBD 8.4 / 9, « Growing on-line » : disques de support gérés par LVM, ressource « Connected »,
+    disques agrandis sur les deux nœuds, un seul Primary, puis « drbdadm resize » sur un nœud (synchronisation de la
+    nouvelle zone du Primary vers le Secondary). DRBD prend la plus petite des deux copies : tant que l'autre tête n'a
+    pas grandi, la taille ne change pas ; le « resize » fait par la seconde tête agrandit le disque répliqué. Sur le
+    nœud actif, le PV posé sur la ressource est ensuite agrandi (pvresize) : la place apparaît dans son groupe."""
+    c = conf()
+    if not c:
+        raise PlanError('haute disponibilité non configurée')
+    if mode(c) != 'ap':
+        raise PlanError('agrégat : haute disponibilité actif / passif seulement')
+    if byid in (c.get('disk_extra') or []) or os.path.realpath(byid) == os.path.realpath(c['disk']):
+        raise PlanError('LUN déjà dans le disque répliqué')
+    d = drbd()
+    if d.get('disk') != 'UpToDate':
+        raise PlanError(f'copie locale {d.get("disk")} : agrandissement refusé tant qu\'elle n\'est pas à jour')
+    vg = _local_vg(c)
+    lv = f'/dev/{vg}/drbd'
+    avant_lv = _taille(lv)
+    log(f'haute disponibilité : agrandissement de la copie locale de {RES} par {byid} ({actor})')
+    faits = []
+    try:
+        for argv in commandes_agrandissement(vg, byid):
+            run(argv)
+            faits.append(argv[0])
+    except Exception:
+        if 'vgextend' in faits and 'lvextend' not in faits:
+            run(['vgreduce', vg, byid], check=False)
+        if 'pvcreate' in faits and 'lvextend' not in faits:
+            run(['pvremove', '-y', byid], check=False)
+        raise
+    c['disk_extra'] = list(c.get('disk_extra') or []) + [byid]
+    write_atomic(CONF, json.dumps(c, indent=1), 0o644)
+    dev = f'/dev/drbd/by-res/{RES}/0'
+    out = {'lv_avant': avant_lv, 'lv_apres': _taille(lv), 'drbd_avant': _taille(dev), 'resize': False,
+           'pvresize': False}
+    # la LUN porte désormais une partie du LV « drbd » : une erreur après ce point ne doit plus faire retirer le membre
+    # (agregat.membre_ajouter ferme la session en cas d'exception) ; elle est rendue dans le résultat
+    try:
+        d = drbd()
+        out['cs'] = d.get('cs')
+        if d.get('cs') == 'Connected':
+            run(['drbdadm', 'resize', RES])
+            out['resize'] = True
+        else:
+            log(f'haute disponibilité : réplication {d.get("cs")} : « drbdadm resize » à refaire une fois reconnectée '
+                '(bouton « Agrandir le disque répliqué » de la page Agrégation)')
+        out['drbd_apres'] = _taille_apres(dev, out['drbd_avant']) if out['resize'] else _taille(dev)
+        if drbd().get('role') == 'Primary' and (out['drbd_apres'] or 0) > (out['drbd_avant'] or 0):
+            run(['pvresize', os.path.realpath(dev)])
+            out['pvresize'] = True
+    except Exception as e:
+        out['erreur'] = str(e)
+        log(f'haute disponibilité : agrandissement : {e}')
+    out['role'] = drbd().get('role')
+    return out
+
+
+def redimensionner(actor: str = '?') -> dict:
+    """« drbdadm resize kha » seul (les deux copies déjà agrandies, réplication reconnectée), puis pvresize sur l'actif."""
+    c = conf()
+    if not c or mode(c) != 'ap':
+        raise PlanError('haute disponibilité actif / passif non configurée')
+    d = drbd()
+    if d.get('cs') != 'Connected':
+        raise PlanError(f'réplication {d.get("cs")} : « Connected » exigé pour agrandir à chaud')
+    dev = f'/dev/drbd/by-res/{RES}/0'
+    avant = _taille(dev)
+    log(f'haute disponibilité : redimensionnement de {RES} par {actor}')
+    run(['drbdadm', 'resize', RES])
+    apres = _taille_apres(dev, avant)
+    pv = False
+    if drbd().get('role') == 'Primary':
+        run(['pvresize', os.path.realpath(dev)])
+        pv = True
+    return {'drbd_avant': avant, 'drbd_apres': apres, 'pvresize': pv, 'role': drbd().get('role')}
 
 
 def attacher(actor: str = '?') -> dict:
@@ -1475,7 +1738,8 @@ def _status_n3(c: dict, st: dict) -> dict:
                  'partenaire': partenaire(c, r), 'tiers': tiers(c, r),
                  'vip': f'{_rc(c, r)["vip"]}/{c["prefix"]}', 'vip_here': _a_vip(c, r), 'port_drbd': _rc(c, r)['port'],
                  'disk': _rc(c, r)['disk'], 'vgs': sorted(ha_vgs(r)) if d.get('role') == 'Primary' else [],
-                 'incomplete': r in INCOMPLETES}
+                 'incomplete': r in INCOMPLETES,
+                 'conns': connexions(c, r) if d.get('role') == 'Primary' and _a_vip(c, r) else []}
     out['ressources'] = rs
     return out
 
@@ -1490,7 +1754,8 @@ def _status_aa(c: dict, st: dict) -> dict:
                   'gen': rs.get('gen', 0), 'since': rs.get('since'), 'pref': pref(c, r), 'drbd': d,
                   'vip': f'{_rc(c, r)["vip"]}/{c["prefix"]}', 'vip_here': _a_vip(c, r), 'port_drbd': _rc(c, r)['port'],
                   'disk': _rc(c, r)['disk'], 'vgs': sorted(ha_vgs(r)) if d.get('role') == 'Primary' else [],
-                  'incomplete': r in INCOMPLETES}
+                  'incomplete': r in INCOMPLETES,
+                 'conns': connexions(c, r) if d.get('role') == 'Primary' and _a_vip(c, r) else []}
     return {'ressources': out, 'temoin': c['temoin'], 'port_temoin': c['port_temoin'], 'vip_b': f'{c["vip_b"]}/{c["prefix"]}'}
 
 
@@ -1583,8 +1848,10 @@ def _vip(on: bool, r: str = RES):
         # l'IP flottante des adresses du nœud
         lab = ['label', f'{c["iface"]}:{rc["lab"]}'] if len(c['iface']) <= 12 else []
         run(['ip', 'addr', 'add', f'{rc["vip"]}/{c["prefix"]}', 'dev', c['iface']] + lab)
-        # ARP gratuit : les clients et commutateurs apprennent la nouvelle adresse MAC tout de suite
-        run(['arping', '-U', '-c', '3', '-I', c['iface'], rc['vip']], check=False, timeout=15)
+        # ARP gratuit : les clients et commutateurs apprennent la nouvelle adresse MAC tout de suite. Un seul ici (trois
+        # coûtaient 2 s à la promotion, mesuré au banc lot L le 2026-12-24) ; deux autres suivent la relance des
+        # connexions clientes (promote), puis l'annonce périodique du démon (toutes les 10 s)
+        run(['arping', '-U', '-c', '1', '-I', c['iface'], rc['vip']], check=False, timeout=15)
     elif not on and here:
         run(['ip', 'addr', 'del', f'{rc["vip"]}/{c["prefix"]}', 'dev', c['iface']], check=False)
 
@@ -1610,6 +1877,12 @@ def _bundle() -> dict:
     # alertes par e-mail : clé machine et secrets chiffrés (mot de passe SMTP, jeton OAuth) identiques sur le pair
     b = {'applied': read(engine.APPLIED) or '', 'secrets': sec, 'passdb': passdb, 'ad': ad,
          'alertes': alertes.bundle()}
+    from . import repl
+    r = repl.bundle()
+    if r:
+        # réplication (V1, 1.7.1) : clé SSH de la source, cibles appairées, clé d'hôte et sources de la réception ;
+        # le nœud qui reprend un volume (ou la réception) continue les réplications sans nouvel appairage
+        b['repl'] = r
     if os.path.exists(DRBD_REGLAGES):
         # réglages DRBD communs au cluster ; clé absente tant qu'ils n'ont jamais été modifiés (même empreinte que les
         # versions précédentes : pas de recopie en boucle pendant une mise à jour nœud par nœud)
@@ -1664,12 +1937,29 @@ def store_state(b: dict) -> dict:
         os.unlink(PASSDB)
     if b.get('passdb'):
         os.makedirs(os.path.dirname(PASSDB), exist_ok=True)
-        tmp = PASSDB + '.kstore-ha'
-        with open(tmp, 'wb') as fh:
-            fh.write(base64.b64decode(b['passdb']))
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, PASSDB)
+        neuf = base64.b64decode(b['passdb'])
+        try:
+            with open(PASSDB, 'rb') as fh:
+                change = fh.read() != neuf
+        except OSError:
+            change = True
+        if change:
+            tmp = PASSDB + '.kstore-ha'
+            with open(tmp, 'wb') as fh:
+                fh.write(neuf)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, PASSDB)
+            # smbd garde ouverte l'ancienne base (fichier remplacé, même nom) : sans redémarrage, après une bascule, les
+            # comptes ou mots de passe reçus depuis son démarrage étaient refusés (banc lot L 2026-12-24 21:04 :
+            # NT_STATUS_LOGON_FAILURE sur le nœud promu, accepté après son redémarrage). Seulement si ce nœud ne sert
+            # rien (actif / passif : nœud passif) ; en actif / actif, le nœud qui sert B garde ses sessions SMB et relit
+            # la base à son prochain redémarrage de smbd.
+            if not (multi() and detenues()):
+                run(['systemctl', 'try-restart', 'smbd.service'], check=False, quiet=True)
     _recevoir_ad(b)
+    if isinstance(b.get('repl'), dict):
+        from . import repl
+        repl.recevoir(b['repl'])
     if isinstance(b.get('drbd'), dict):
         g = drbd_valider(b['drbd'])
         if not os.path.exists(DRBD_REGLAGES) or g != drbd_reglages():
@@ -1734,6 +2024,33 @@ def appliquer_part(avant: DesiredState, actor: str) -> dict:
 
 
 # --------------------------------------------------------------------------------------------- rôles
+NFSD_UNLOCK = '/proc/fs/nfsd/unlock_filesystem'
+
+
+def _liberer_nfsd(points: list[str]):
+    """États NFS 4 (délégations, ouvertures, verrous) tenus par nfsd sur les volumes à démonter : révoqués par
+    /proc/fs/nfsd/unlock_filesystem (nfsd(7) ; NFS 4 révoqué aussi depuis Linux 6.9). Sans cela, une simple
+    délégation de lecture accordée à un client (fichier lu) laisse le système de fichiers occupé : démontage refusé
+    (« target is busy »), vgchange -an en échec, bascule volontaire impossible — constaté le 2026-12-24 (1.7.1,
+    lot M, HA sur clé USB, client NFS 4.2). Les clients récupèrent leurs états auprès du nouveau nœud (période de
+    grâce), comme après une panne. Puis exportfs -f."""
+    if not os.path.exists(NFSD_UNLOCK):
+        return
+    vus = False
+    for p in points:
+        if os.path.ismount(p):
+            try:
+                with open(NFSD_UNLOCK, 'w') as f:
+                    f.write(p + '\n')      # saut de ligne exigé par nfsd (sinon EINVAL, vérifié)
+                vus = True
+            except OSError as e:
+                log(f'nfsd : états de {p} non libérés : {e}')
+    if vus:
+        # cache d'exports du noyau vidé (exportfs(8) -f) : sans lui, nfsd garde une référence au système de fichiers
+        # et le démontage reste refusé même après la révocation (vérifié sur kstore-usb-01a le 2026-12-24)
+        run(['exportfs', '-f'], check=False)
+
+
 def _arret_service(desired: DesiredState, reste: DesiredState | None = None, r: str | None = None):
     """Retire partages NFS / SMB, cibles iSCSI / NVMe et minuteries de snapshots du nœud (sans toucher aux données),
     puis démonte les volumes du cluster et désactive ses groupes. Actif / actif : seulement ceux de la ressource r ;
@@ -1749,10 +2066,11 @@ def _arret_service(desired: DesiredState, reste: DesiredState | None = None, r: 
         log(f'▶ {u.title}')
         u.do()
     vgs = ha_vgs(r)
+    pools = pools_ha(desired, r)
+    _liberer_nfsd([v.mountpoint for v in desired.volumes if v.mountpoint and (v.vg in vgs or v.zpool in pools)])
     for v in desired.volumes:
         if v.vg in vgs and v.mountpoint:      # volume bloc (fs « none », iSCSI / NVMe) : rien de monté
             storage._disable_mount(v)
-    pools = pools_ha(desired, r)
     for v in desired.volumes:
         if v.zpool in pools and v.mountpoint:
             storage._disable_mount(v)
@@ -1794,12 +2112,62 @@ def _demote_aa(r: str | None, maintenance: bool, actor: str) -> dict:
         if drbd(r).get('role') == 'Primary':
             run(['drbdadm', 'secondary', r])
         _save_res(r, role='passive', auto=False)
+        INCOMPLETES.discard(r)      # ressource rendue : plus rien à reprendre ici
         if maintenance:
             _save_state_brut(maintenance=True, was_active=False)
     return status()
 
 
-INCOMPLETES: set[str] = set()    # actif / actif : ressources détenues dont la reprise a échoué (adresse non posée)
+# pas dans /run/kstore-ha : RuntimeDirectory de kstore-ha.service, effacé quand kstore-agent redémarre (kstore-ha
+# redémarre avec lui ; constaté au banc le 2026-12-24 21:55, l'adresse de khb était revenue sans service)
+INCOMPLETES_F = '/var/lib/kstore/ha-incompletes.json'
+
+
+class _Incompletes(set):
+    """Actif / actif : ressources détenues dont la reprise a échoué (adresse non posée). Bug 11 (1.7.1) : gardées
+    aussi sur disque avec l'identifiant de démarrage (relues après un redémarrage de kstore-agent, ignorées après
+    celui de la machine, où DRBD repart Secondary).
+    Avant, la liste n'était qu'en mémoire : après un redémarrage de l'agent, l'annonce reposait l'adresse d'une
+    ressource sans service (export absent, client bloqué 71,5 s au banc du 2026-12-24)."""
+
+    @staticmethod
+    def _demarrage() -> str:
+        # _boot_id est défini plus bas dans le module : la liste est chargée à l'import
+        return (read('/proc/sys/kernel/random/boot_id', '') or '').strip()
+
+    def charger(self):
+        try:
+            v = json.load(open(INCOMPLETES_F))
+            if v.get('boot') == self._demarrage():
+                super().update(x for x in v.get('res') or [] if isinstance(x, str) and re.fullmatch(r'kh[abc]', x))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return self
+
+    def _ecrire(self):
+        try:
+            os.makedirs(os.path.dirname(INCOMPLETES_F), mode=0o755, exist_ok=True)
+            write_atomic(INCOMPLETES_F, json.dumps({'boot': self._demarrage(), 'res': sorted(self)}), 0o644)
+        except OSError as e:
+            log(f'haute disponibilité : {INCOMPLETES_F} non écrit : {e}')
+
+    def add(self, x):
+        if x not in self:
+            super().add(x)
+            self._ecrire()
+
+    def discard(self, x):
+        if x in self:
+            super().discard(x)
+            self._ecrire()
+
+    def clear(self):
+        if self:
+            super().clear()
+            self._ecrire()
+
+
+INCOMPLETES: set[str] = _Incompletes().charger()
 _PROMOTION = threading.Event()   # promotion en cours : announce() ne pose pas l'IP avant que les cibles soient prêtes
 
 
@@ -1808,7 +2176,27 @@ def _liaison_ip_absente():
     run(['sysctl', '-q', '-w', 'net.ipv4.ip_nonlocal_bind=1', 'net.ipv6.ip_nonlocal_bind=1'], check=False, quiet=True)
 
 
-def promote(auto: bool = False, force: bool = False, actor: str = '?', res: str | None = None) -> dict:
+def promote(auto: bool = False, force: bool = False, actor: str = '?', res: str | None = None, tickle=None) -> dict:
+    """Voir _promote. tickle : clients TCP que le pair servait (dernier battement), relancés par des accusés « tickle »
+    une fois l'adresse posée ici (kstore.tickle). Chaque étape est aussi écrite dans le journal de kstore-agent avec son
+    temps depuis le début (« promotion +2.31 s : ▶ Montage partage ») : mesure du délai de bascule (banc lot L)."""
+    from . import sysrun
+    avant = getattr(sysrun._log, 'fn', None)
+    t0 = time.time()
+
+    def trace(m):
+        print(f'promotion +{time.time() - t0:.2f} s : {m}', flush=True)
+        if avant:
+            avant(m)
+    sysrun.set_logger(trace)
+    try:
+        return _promote(auto, force, actor, res, tickle)
+    finally:
+        print(f'promotion : fin après {time.time() - t0:.2f} s', flush=True)
+        sysrun.set_logger(avant)
+
+
+def _promote(auto: bool = False, force: bool = False, actor: str = '?', res: str | None = None, tickle=None) -> dict:
     """Le nœud devient actif : DRBD Primary, groupes activés, application de l'état désiré reçu (montages, partages,
     cibles), puis seulement IP flottante (posée et annoncée par ARP gratuit). Refusé si le pair est Primary ou si la
     copie locale n'est pas à jour.
@@ -1823,7 +2211,7 @@ def promote(auto: bool = False, force: bool = False, actor: str = '?', res: str 
     if not enabled():
         raise PlanError('haute disponibilité non configurée')
     if multi():
-        return _promote_aa(res, auto, force, actor)
+        return _promote_aa(res, auto, force, actor, tickle)
     st = state()
     _refus_coupe(st)
     if st['maintenance'] and not force:
@@ -1858,11 +2246,15 @@ def promote(auto: bool = False, force: bool = False, actor: str = '?', res: str 
     finally:
         # même après un échec : le nœud est actif (DRBD Primary), ce qui a pu être servi doit l'être ici
         _vip(True)
+        _chatouiller(RES, tickle)
         _PROMOTION.clear()
+        c = conf()
+        if _a_vip(c):
+            run(['arping', '-U', '-c', '2', '-I', c['iface'], c['vip']], check=False, timeout=15, quiet=True)
     return status()
 
 
-def _promote_aa(r: str | None, auto: bool, force: bool, actor: str) -> dict:
+def _promote_aa(r: str | None, auto: bool, force: bool, actor: str, tickle=None) -> dict:
     """Actif / actif : ce nœud prend la ressource r (DRBD Primary, groupes, part locale de l'état, adresse IP de r en
     dernier, comme promote)."""
     from . import engine
@@ -1881,15 +2273,18 @@ def _promote_aa(r: str | None, auto: bool, force: bool, actor: str) -> dict:
         raise PlanError(f'le pair détient {r} (DRBD Primary) : prise refusée')
     if d.get('disk') != 'UpToDate' and not force:
         raise PlanError(f'copie locale de {r} {d.get("disk")} : pas à jour, prise refusée')
-    log(f'haute disponibilité : ressource {r} prise par {actor}' + (' (bascule automatique)' if auto else ''))
-    if d.get('role') != 'Primary':
+    deja = d.get('role') == 'Primary'      # nouvel essai d'une reprise incomplète (bug 11) : même changement
+    log(f'haute disponibilité : ressource {r} ' + ('reprise de nouveau' if deja else 'prise') + f' par {actor}'
+        + (' (bascule automatique)' if auto else ''))
+    if not deja:
         run(['drbdadm', 'primary', r] + (['--force'] if force else []))
     lien_drbd(r=r)
     run(['vgscan', '--cache'], check=False, quiet=True)
     for vg in sorted(ha_vgs(r)):
         run(['vgchange', '-ay', vg])
     importer_pools(r)
-    _save_res(r, role='active', gen=int(res_state(r).get('gen') or 0) + 1, auto=auto)
+    if not deja or res_state(r).get('role') != 'active':
+        _save_res(r, role='active', gen=int(res_state(r).get('gen') or 0) + 1, auto=auto)
     if force:
         _save_state_brut(maintenance=False)
     _liaison_ip_absente()
@@ -1913,6 +2308,7 @@ def _promote_aa(r: str | None, auto: bool, force: bool, actor: str) -> dict:
         if ok:
             INCOMPLETES.discard(r)
             _vip(True, r)
+            _chatouiller(r, tickle)
         else:
             INCOMPLETES.add(r)
             log(f'haute disponibilité : {r} détenue mais adresse non posée (reprise incomplète)')
@@ -1957,6 +2353,10 @@ def _announce(c) -> dict:
             prim = drbd(r).get('role') == 'Primary'
             if not prim and _a_vip(c, r):
                 log(f'haute disponibilité : adresse IP de {r} présente sans la ressource, retirée')
+                _vip(False, r)
+            elif prim and r in INCOMPLETES and not _PROMOTION.is_set() and _a_vip(c, r):
+                # bug 11 : jamais d'adresse sans service (le serveur NFS de la machine y répondait « accès refusé »)
+                log(f'haute disponibilité : adresse IP de {r} présente alors que sa reprise est incomplète, retirée')
                 _vip(False, r)
             elif prim and not _PROMOTION.is_set() and not isole_bloque(r) and r not in INCOMPLETES:
                 # isole_bloque : nœud isolé, kstore.fence a retiré l'adresse ; le démon va rendre la ressource.

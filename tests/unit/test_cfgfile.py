@@ -146,3 +146,35 @@ def test_routes_fichier_authentifiees():
     for p in ('/api/config/file/export', '/api/config/file/preview', '/api/config/file/apply'):
         assert c.post(p, json={}).status_code == 401, p
     assert c.get('/api/config/file/schema').status_code == 401
+
+
+class Observe:
+    """Moteur réduit à net.observe (choix de la carte de management d'un fichier sans « interface »)."""
+    def __init__(self, interfaces, routes=None):
+        self.o = {'interfaces': interfaces, 'routes': routes or []}
+
+    def __call__(self, op, args=None, timeout=120):
+        assert op == 'net.observe'
+        return self.o
+
+
+def test_carte_management_route_par_defaut():
+    # 1.7.1 (bug 5) : la carte posée par l'installation (route par défaut) passe avant l'ordre des noms
+    m = Observe([{'name': 'ens192', 'kind': 'ethernet', 'addresses': []},
+                 {'name': 'ens224', 'kind': 'ethernet', 'addresses': ['192.0.2.5/24']}],
+                [{'to': 'default', 'via': '192.0.2.254', 'dev': 'ens224'}])
+    assert cfgfile._mgmt_iface(m) == 'ens224'
+    # VLAN de management de l'installation : sa carte
+    m = Observe([{'name': 'ens192', 'kind': 'ethernet'}, {'name': 'ens224', 'kind': 'ethernet'},
+                 {'name': 'ens224.61', 'kind': 'vlan'}], [{'to': 'default', 'via': '192.0.2.254', 'dev': 'ens224.61'}])
+    assert cfgfile._mgmt_iface(m) == 'ens224'
+
+
+def test_carte_management_ordre_naturel():
+    # sans route : la carte adressée, sinon la première dans l'ordre naturel (ens33 avant ens192, comme sort -V)
+    m = Observe([{'name': 'ens192', 'kind': 'ethernet'}, {'name': 'ens33', 'kind': 'ethernet'}])
+    assert cfgfile._mgmt_iface(m) == 'ens33'
+    m = Observe([{'name': 'ens33', 'kind': 'ethernet', 'addresses': ['fe80::1/64']},
+                 {'name': 'ens192', 'kind': 'ethernet', 'addresses': ['192.0.2.7/24']}])
+    assert cfgfile._mgmt_iface(m) == 'ens192'
+    assert cfgfile._mgmt_iface(Observe([])) == 'ens192'

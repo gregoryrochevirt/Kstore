@@ -152,6 +152,9 @@ def _ancetre(rel: str) -> bool:
     return any(i.startswith(rel + '/') for i in INCLUS)
 
 
+OPAQUE = 'trusted.overlay.opaque'
+
+
 def _xattrs(chemin: str) -> tuple:
     try:
         noms = os.listxattr(chemin, follow_symlinks=False)
@@ -249,7 +252,14 @@ def identique(rel: str, haute: str, gen: str | None) -> bool:
         return False
     if (stat.S_IMODE(sa.st_mode), sa.st_uid, sa.st_gid) != (stat.S_IMODE(sb.st_mode), sb.st_uid, sb.st_gid):
         return False
-    if _xattrs(a) != _xattrs(b):
+    xa, xb = _xattrs(a), _xattrs(b)
+    if ta == 'd' and OPAQUE not in dict(xa):
+        # répertoire de la couche haute recopié depuis la couche enregistrée (copy-up, il fusionne avec elle) : il
+        # n'est pas opaque lui-même, l'attribut « opaque » de la couche enregistrée vaut toujours (fusionner le
+        # garde). Sans cela, etc/issue.d et var/lib/kstore-agent/alertes étaient réenregistrés à chaque démarrage
+        # (constaté le 2026-12-24, 1.7.1, lot M).
+        xb = tuple(x for x in xb if x[0] != OPAQUE)
+    if xa != xb:
         return False
     if ta == 'l':
         return os.readlink(a) == os.readlink(b)

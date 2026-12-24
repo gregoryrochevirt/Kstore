@@ -67,7 +67,9 @@ arrière automatique en cas d'échec.
 
 **Haute disponibilité**
 - **Actif / passif** : deux nœuds, réplication bloc synchrone (DRBD, protocole C), adresse de stockage flottante,
-  bascule automatique après 10 s, remplacement d'un nœud perdu.
+  bascule automatique après 5 s de silence, remplacement d'un nœud perdu. Un cluster ne sert que son disque
+  répliqué : le stockage local (RAID, groupe LVM ou pool ZFS sur un disque non répliqué) est refusé à la création ou à
+  l'ajout d'un nœud.
 - **Mode maintenance par étapes** : bascule, puis coupure propre de la réplication, puis du lien HA (l'autre nœud
   continue sans alerte) ; à la sortie, lien HA d'abord, puis resynchronisation, et seulement ensuite remise en service
   du nœud. Un cluster entier peut aussi être arrêté et remis en service proprement. Réglages DRBD ajustables et gardés
@@ -90,7 +92,8 @@ arrière automatique en cas d'échec.
   **Métriques Prometheus** sur `/metrics` (protégées par jeton).
 - **Édition clé USB** : système en lecture seule qui tourne en RAM, configuration écrite seulement quand elle change
   (environ 2 Mo par heure mesurés), images système A/B avec retour automatique à l'ancienne si une mise à jour ne
-  démarre pas.
+  démarre pas. Les mises à jour kstore et Debian (`apt upgrade`) se font depuis la page Mises à jour, qui construit la
+  nouvelle image ; un `apt` lancé à la main ne vit qu'en RAM et disparaît au redémarrage.
 - **QNAP TS-x59 Pro / Pro+** : écran LCD et boutons de façade, voyants d'état et des baies, ventilateur piloté par
   les températures du processeur, de la carte et des disques, bip sur alerte grave. Sur toute autre machine ce service
   reste inactif.

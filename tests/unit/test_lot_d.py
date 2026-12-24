@@ -29,7 +29,8 @@ def test_corbeille_parametres_par_defaut():
     s = etat(smb_shares=[{'name': 'docs', 'volume': 'lv', 'recycle': True}])
     p = dict(shares.share_params(s, s.smb_shares[0]))
     assert 'recycle' in p['vfs objects']
-    assert p['recycle:repository'] == '.corbeille/%U' and p['recycle:touch'] == 'yes'
+    assert 'recycle:repository' not in p and p['recycle:touch'] == 'yes'      # globales (mode local / AD)
+    assert p['root preexec'] == "/usr/libexec/kstore/corbeille-prep '/srv/kstore/lv' '%D' '%U' '%u'"
     assert p['recycle:exclude'] == '*.tmp,~$*,.~lock.*,*.swp'
     assert 'recycle:maxsize' not in p and 'recycle:exclude_dir' not in p
 

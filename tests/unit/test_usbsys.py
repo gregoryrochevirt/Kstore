@@ -216,3 +216,22 @@ def test_fichier_recopie_identique_a_la_couche_demarree_non_reecrit(couches):
     n, octets = usbsys.construire_couche(conf, haute, 1, usbsys.releve(haute))
     assert octets == len('nouveau')
     assert os.stat(f'{conf}/gen/{n}/etc/kstore/a.json').st_ino == ino
+
+
+def test_repertoire_recopie_depuis_couche_opaque_non_reenregistre(couches, monkeypatch):
+    """1.7.1 (lot M) : répertoire opaque dans la couche enregistrée, recopié dans la couche haute (copy-up, sans
+    « opaque », avec « origin ») au démarrage : identique ; un répertoire opaque dans la couche haute ne l'est pas."""
+    conf, haute = couches
+    gen = f'{conf}/gen/3'
+    for r in (f'{haute}/etc/issue.d', f'{gen}/etc/issue.d'):
+        os.makedirs(r)
+        os.chmod(r, 0o755)
+    # (« origin » et les autres attributs internes d'overlayfs sont déjà écartés par _xattrs)
+    attrs = {f'{haute}/etc/issue.d': (),
+             f'{gen}/etc/issue.d': ((usbsys.OPAQUE, b'y'),)}
+    vrai = usbsys._xattrs
+    monkeypatch.setattr(usbsys, '_xattrs', lambda p: attrs.get(p.rstrip('/'), vrai(p)))
+    assert usbsys.identique('etc/issue.d', haute, gen)
+    attrs[f'{haute}/etc/issue.d'] = ((usbsys.OPAQUE, b'y'),)
+    attrs[f'{gen}/etc/issue.d'] = ()
+    assert not usbsys.identique('etc/issue.d', haute, gen)

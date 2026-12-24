@@ -191,6 +191,11 @@ def service_action(unit: str, action: str):
         raise PlanError('service ou action non autorisés')
     if unit in ('kstore-agent.service',) and action in ('stop',):
         raise PlanError('le moteur ne peut pas s\'arrêter lui-même')
+    if unit == 'kstore-api.service' and action != 'start':
+        # demandé par l'API elle-même : différé de 2 s par systemd (la réponse HTTP part d'abord ; un
+        # « systemctl restart » synchrone attendait la fin de cette même requête, jusqu'au SIGKILL à 90 s, bug 3)
+        run(['systemd-run', '--on-active=2', '--timer-property=AccuracySec=100ms', 'systemctl', action, unit])
+        return
     systemctl(action, unit)
 
 
@@ -414,7 +419,7 @@ def tls_install(cert_pem: str, key_pem: str):
     _tls_perms(f'{TLS_DIR}/key.pem.new', f'{TLS_DIR}/cert.pem.new')
     os.replace(f'{TLS_DIR}/key.pem.new', f'{TLS_DIR}/key.pem')
     os.replace(f'{TLS_DIR}/cert.pem.new', f'{TLS_DIR}/cert.pem')
-    run(['systemd-run', '--on-active=2', 'systemctl', 'restart', 'kstore-api.service'])
+    # plus de redémarrage de kstore-api : l'API recharge le certificat à chaud (kstore/api/main.py, tls_recharger)
 
 
 # --------------------------------------------------------------------------------------------- identité de la machine

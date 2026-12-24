@@ -3,6 +3,40 @@
 Les notes de chaque section sont reprises telles quelles dans les releases et affichées par le bouton
 « Mettre à jour kstore » (page Mises à jour).
 
+## 1.7.1 — 2026-12-25
+- **Haute disponibilité actif / actif : un serveur NFS par ressource.** Un client NFS 4.1 ou 4.2 qui monte A et B ne les mélange plus quand les deux adresses sont sur le même nœud. Après une bascule, chaque montage suit son adresse.
+- **Reprise incomplète d'une ressource HA** : son adresse n'est jamais posée sans service, même après un redémarrage de kstore. La reprise est rejouée toutes les 30 s. Après 3 échecs, la ressource est rendue à l'autre nœud. La sortie de maintenance l'indique en échec, au lieu de « fait ».
+- **Panne brutale d'un nœud** : les clients NFS, SMB, iSCSI et NVMe/TCP se reconnectent dès que l'adresse est reprise, sans attendre leur nouvel essai TCP. Mesuré : 33 s au lieu de 53 s.
+- **Cluster avec un management en DHCP** : la création ne s'arrête plus sur « aucune adresse IPv4 ». kstore attend le retour du bail DHCP.
+- **Pas d'e-mail « Bascule HA » pour une bascule demandée** (maintenance, arrêt ou reprise du cluster). Une bascule sur panne envoie toujours l'alerte.
+- **S3 en haute disponibilité** : chaque bucket est servi par le nœud qui sert son volume, sur l'adresse de sa ressource, et suit la bascule.
+- **Réplication hors site en haute disponibilité** : la clé et les cibles sont recopiées sur l'autre nœud. Le nœud qui sert le volume réplique, même après une bascule. Une cible appairée avant cette version doit être appairée de nouveau, pour autoriser les deux nœuds.
+- **Certificat HTTPS sans redémarrage** : installer un certificat ou régénérer l'autosigné le met en service tout de suite, sans redémarrer l'interface. Avant, l'interface restait injoignable jusqu'à 90 s quand un onglet était ouvert, et le bouton « Régénérer un autosigné » affichait une erreur alors que le certificat était posé. L'interface affiche maintenant le succès puis recharge la page.
+- **Redémarrage de l'interface plus rapide** : il n'attend plus que les onglets ouverts se ferment (5 s au plus).
+- **E-mail « résolu »** : son titre donne la valeur au retour à la normale (« Volume docs occupé à 40 % (sous le seuil de 85 %) », « RAID md0 : reconstruction terminée ») et non plus celle du problème. Le texte rappelle le problème signalé.
+- **ISO avec une adresse fixe** : seule la carte de management reçoit l'adresse. Avant, toutes les cartes réseau avaient la même adresse. La carte se choisit avec `build-iso.sh --net-iface` (nom ou adresse MAC) ; sinon c'est la carte de l'installateur.
+- **Assistant d'installation** : un fichier de configuration peut être téléchargé par une URL en https (certificat vérifié) ou en http, après les questions du réseau.
+- **Miroir RAID 1 de l'installation** : la machine démarre normalement quand le premier disque est retiré. Avant, elle s'arrêtait en mode d'urgence. La partition EFI du second disque est recopiée après chaque mise à jour.
+- **Haute disponibilité par fichier de configuration** : la carte qui porte l'adresse du cluster est allumée même quand le fichier ne la décrit pas.
+- **OVA** : le déploiement dans vCenter propose les champs `kstore.config`, `kstore.config_url` et `kstore.passphrase`.
+- **Disques rendus après une destruction** : supprimer un pool ZFS, arrêter un RAID ou supprimer un groupe LVM efface les étiquettes de chaque disque (données, secours, cache, journal). Les disques sont de nouveau proposés, sans effacement à la main.
+- Un groupe LVM posé sur un RAID peut être supprimé en même temps que ce RAID.
+- **Quotas par utilisateur sur un volume créé avant la 1.7.0** : le montage du volume reçoit l'option qui manquait. Un volume XFS est remonté en quelques secondes ; ses exports NFS sont rétablis. Avant, ces quotas restaient impossibles (XFS) ou disparaissaient au redémarrage (ext4).
+- **Test SMART long** : un disque sans autotest (disque virtuel, NVMe sans autotest) est « sans objet » au lieu d'une erreur. Un test qui démarre n'est plus confondu avec le résultat du test précédent.
+- RAID mdadm « linear » : refusé avec un message clair. Le noyau de Debian 13 n'a pas ce mode ; pour un JBOD, choisir LVM étalé, ZFS sans redondance ou mergerfs.
+- **Agrégation en haute disponibilité : ajout d'un membre à chaud.** Une tête déjà en HA accepte un nouveau membre (page Agrégation) : sa copie grandit, puis le disque répliqué prend la nouvelle taille dès que l'autre tête a grandi aussi (`drbdadm resize`, seule la partie neuve est recopiée). Bouton « Agrandir le disque répliqué » quand les deux copies ont grandi pendant une coupure de la réplication ; il affiche la bonne taille d'après (et l'actif agrandit bien son PV).
+- **Bascule plus rapide en actif / passif** : environ 13 s au lieu de 27 s mesurées. Le pair est déclaré perdu après 5 s de silence sur les deux chemins (10 s gardées en actif / actif et à 3 nœuds), et le nœud promu relance tout de suite les connexions des clients NFS, SMB, iSCSI et NVMe/TCP.
+- Rejoindre un cluster avec une copie plus petite que celle du premier nœud est refusé **avant** d'effacer le disque (avant : disque effacé puis réplication refusée en boucle).
+- **Haute disponibilité et stockage local** : créer ou rejoindre un cluster est refusé, avec la liste des objets en cause, tant que la configuration contient du stockage hors du disque répliqué (RAID, groupe LVM ou pool ZFS sur un disque local, volume sur un disque entier ou un JBOD, cache SSD local). Avant, la création était acceptée et aucun nœud ne pouvait ensuite reprendre. La page Haute disponibilité le signale avant l'assistant ; sur un cluster en service, un nouvel objet de ce type est refusé.
+- Bascule : SMB accepte les mots de passe changés après une bascule ; une LUN formatée par le client ne bloque plus le plan.
+- Démarrage : un volume HA ou d'agrégat absent ne retarde plus le démarrage de 90 s (10 s au plus) ; une tête d'agrégat redémarrée en même temps que ses membres revient seule, ses LUN iSCSI ne sont publiées qu'une fois l'agrégat monté (le client ne voit plus un disque vide), et la configuration LIO enregistrée désigne les volumes par leur chemin stable.
+- Menu en anglais : « S3 object storage ».
+- **Corbeille SMB, sécurité** : chaque utilisateur reçoit son dossier de corbeille à son nom dès sa connexion. Avant, un autre utilisateur pouvait créer ce dossier à l'avance et recevoir les fichiers supprimés, ou les faire effacer pour de bon. Un dossier qui n'appartient pas à son utilisateur est mis de côté puis recréé.
+- **Corbeille SMB avec Active Directory** : le dossier s'appelle maintenant `DOMAINE.nom` (ex. `TESTAD.alice`). Un compte local et un compte du domaine de même nom n'ont plus le même dossier (les fichiers du second étaient effacés au lieu d'aller dans la corbeille). Appliquez une fois la configuration après la mise à jour.
+- **Haute disponibilité, bascule avec des clients NFS 4** : la bascule volontaire échouait dès qu'un client avait lu un fichier (délégation NFS 4 qui tenait le volume) ; le nœud qui rend la main libère maintenant les états NFS avant de démonter.
+- **Haute disponibilité, utilisateurs SMB locaux** : la reprise par le second nœud échouait (« mot de passe SMB requis à la création ») dès qu'un utilisateur SMB local existait ; son compte est créé à la reprise avec le mot de passe reçu de l'autre nœud.
+- **Clé USB** : deux enregistrements inutiles de la configuration à chaque démarrage supprimés (`etc/issue.d`, alertes).
+
 ## 1.7.0 — 2026-12-24
 - **Compression et déduplication par volume** : ZFS (lz4, zstd, zstd-1 à zstd-19, déduplication avec avertissement sur la mémoire) et LVM avec VDO (compression LZ4 et déduplication sous le système de fichiers). Les gains s'affichent dans le détail du volume.
 - **Remplacer un disque** : assistant sur un RAID mdadm ou un pool ZFS, avec suivi de la reconstruction. Un RAID sain garde sa redondance pendant la copie. Confirmation par le nom et le code TOTP.

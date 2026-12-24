@@ -15,12 +15,13 @@ rsync -a --chmod=D0755,F0644 --exclude '__pycache__' --exclude '*.pyc' "$RACINE/
 printf '#!/bin/sh\nexec /usr/bin/python3 -m kstore.cli "$@"\n' > "$P/usr/sbin/kstore-ctl"
 printf '#!/bin/sh\nexec /usr/bin/python3 -m kstore.agent.server "$@"\n' > "$P/usr/sbin/kstore-agent"
 chmod 0755 "$P/usr/sbin/"*
-for u in kstore-agent kstore-api kstore-firstboot kstore-nvmet kstore-firewall kstore-sshkeys kstore-ha kstore-drbd-arret kstore-witness kstore-hw kstore-vdo kstore-recycle kstore-s3 kstore-repl-sshd kstore-usb-persist kstore-usb-bootok kstore-usb-garde; do install -m 0644 "$ICI/systemd/$u.service" "$P/lib/systemd/system/"; done
+for u in kstore-agent kstore-api kstore-firstboot kstore-nvmet kstore-firewall kstore-sshkeys kstore-ha kstore-drbd-arret kstore-witness kstore-hw kstore-vdo kstore-recycle kstore-s3 kstore-repl-sshd kstore-usb-persist kstore-usb-bootok kstore-usb-garde kstore-nfs@; do install -m 0644 "$ICI/systemd/$u.service" "$P/lib/systemd/system/"; done
 install -m 0644 "$ICI/systemd/kstore-recycle.timer" "$P/lib/systemd/system/"
 # réplication : commande forcée des sources (root par une règle sudo limitée à elle seule)
 install -d "$P/usr/libexec/kstore" "$P/etc/sudoers.d"
 printf '#!/bin/sh\nexec /usr/bin/python3 -I -m kstore.replserve "$@"\n' > "$P/usr/libexec/kstore/repl-serve"
-chmod 0755 "$P/usr/libexec/kstore/repl-serve"
+printf '#!/bin/sh\nexec /usr/bin/python3 -I -m kstore.corbeille "$@"\n' > "$P/usr/libexec/kstore/corbeille-prep"   # corbeille SMB (root preexec)
+chmod 0755 "$P/usr/libexec/kstore/repl-serve" "$P/usr/libexec/kstore/corbeille-prep"
 install -m 0440 "$ICI/debian/files/sudoers-kstore-repl" "$P/etc/sudoers.d/kstore-repl"
 install -m 0644 "$ICI/systemd/kstore-ha-actif.target" "$P/lib/systemd/system/"
 # kstore sur clé USB : fichiers posés dans l'image par « kstore-ctl usb-integrer » (packaging/build-usb.sh, et à

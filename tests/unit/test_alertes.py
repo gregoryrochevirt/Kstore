@@ -114,14 +114,14 @@ def test_secrets_chiffres(tmp_alertes):
 
 def test_secrets_recopie_ha(tmp_alertes):
     assert alertes.bundle() is None
-    alertes.secret_set('smtp-password', 'pw')
+    alertes.secret_set('smtp-password', 'pw secret!')     # espace et « ! » : absents du base64 (pas de faux positif)
     b = alertes.bundle()
-    assert 'pw' not in json.dumps(b)
+    assert 'pw secret!' not in json.dumps(b)
     cle = open(alertes.CLE, 'rb').read()
     os.unlink(alertes.CLE)
     os.unlink(alertes.SECRETS)
     alertes.recevoir(b)
-    assert open(alertes.CLE, 'rb').read() == cle and alertes.secret_get('smtp-password') == 'pw'
+    assert open(alertes.CLE, 'rb').read() == cle and alertes.secret_get('smtp-password') == 'pw secret!'
     alertes.recevoir(None)
     assert not os.path.exists(alertes.SECRETS) and not os.path.exists(alertes.CLE)
 
@@ -206,6 +206,54 @@ def test_problemes_stockage():
     assert p['zpool:tank:plein']['level'] == 'danger'
     assert alertes.titre(p['raid:md0:reconstruction']) == 'RAID md0 en reconstruction (recover 42.5 %)'
     assert alertes.titre(p['volume:docs:plein'], 'en') == 'Volume docs 87% full (threshold 85%)'
+
+
+def test_resolu_valeur_au_retour_a_la_normale(monkeypatch):
+    """Bug 4 (1.7.1) : le « résolu » donnait les valeurs du problème (« occupé à 90 % », « recover 56.3 % »)."""
+    monkeypatch.setattr(alertes, '_ip_principale', lambda: None)
+    plein = {'volumes': {'docs': {'name': 'docs', 'fs': 'ext4', 'used': 90, 'fs_size': 100}},
+             'raids': {'md0': {'name': 'md0', 'degraded': '0', 'sync_action': 'recover'}}}
+    vide = {'volumes': {'docs': {'name': 'docs', 'fs': 'ext4', 'used': 40, 'fs_size': 100}},
+            'raids': {'md0': {'name': 'md0', 'degraded': '0', 'sync_action': 'idle'}}}
+    c, etat, envoyes = cfg(), {}, []
+
+    def releve(obs, t):
+        m = {}
+        acts = alertes.decider(etat, alertes.problemes_stockage(obs, 85, {}, {'md0': 56.3}, m), t, c, m)
+        for a in acts:
+            envoyes.append(alertes.courriel_alerte(c, a, etat['problems'].get(a['key'])))
+            alertes.apres_envoi(etat, a, t)
+        return m
+    releve(plein, 0)
+    releve(plein, 60)
+    assert [x[0].split('] ')[1] for x in envoyes] == ['PROBLÈME : RAID md0 en reconstruction (recover 56.3 %)',
+                                                     'PROBLÈME : Volume docs occupé à 90 % (seuil 85 %)']
+    m = releve(vide, 120)
+    assert m['volume:docs:plein'] == {'name': 'docs', 'pct': 40, 'seuil': 85}
+    releve(vide, 180)
+    sujets = [x[0].split('] ')[1] for x in envoyes[2:]]
+    assert sujets == ['RÉSOLU : RAID md0 : reconstruction terminée',
+                      'RÉSOLU : Volume docs occupé à 40 % (sous le seuil de 85 %)']
+    texte = envoyes[3][1]
+    assert 'État : Volume docs occupé à 40 % (sous le seuil de 85 %)' in texte
+    assert 'Problème signalé : Volume docs occupé à 90 % (seuil 85 %)' in texte
+    assert etat['problems'] == {}
+    # volume supprimé entre-temps : pas de valeur actuelle, phrase sans valeur (jamais les 90 %)
+    p = {'key': 'volume:x:plein', 'code': 'volume_plein', 'params': {'name': 'x', 'pct': 90, 'seuil': 85}}
+    assert alertes.titre_resolu(p) == 'Volume x sous le seuil de 85 %'
+    assert alertes.titre_resolu(dict(p, current={'name': 'x', 'pct': 12, 'seuil': 85}), 'en') == \
+        'Volume x 12% full (below the 85% threshold)'
+    # réplication : état relevé au retour à la normale
+    m = {}
+    alertes.problemes_ha({'enabled': True, 'role': 'active', 'drbd': {'up': True, 'cs': 'Connected', 'disk': 'UpToDate'}},
+                         None, 'n1', mesures=m)
+    p = {'key': 'drbd:kha:deconnecte', 'code': 'drbd_deconnecte', 'params': {'res': 'kha', 'cs': 'WFConnection'},
+         'current': m['drbd:kha:deconnecte']}
+    assert alertes.titre_resolu(p) == 'Réplication kha reconnectée (état Connected)'
+    # tous les gabarits du « résolu » existent en français et en anglais et ne citent que des paramètres connus
+    for gabs in (alertes.RESOLU, alertes.RESOLU_MESURE):
+        for code, (fr, en) in gabs.items():
+            assert code in alertes.TEXTES and fr and en
 
 
 def test_problemes_smart():
@@ -301,7 +349,7 @@ def test_courriel_alerte_et_rapport(monkeypatch):
     assert 'PROBLÈME : RAID md0 dégradé' in sujet and 'Rappel toutes les 12 h' in texte
     assert 'https://10.0.0.5/#/alerts' in texte
     sujet, texte = alertes.courriel_alerte(cfg(lang='en'), dict(a, kind='resolved'), None)
-    assert 'RESOLVED: RAID md0 degraded' in sujet and 'Problem: RAID md0' in texte
+    assert 'RESOLVED: RAID md0: no missing disk any more' in sujet and 'Reported problem: RAID md0 degraded' in texte
     st = DesiredState.model_validate({'volumes': [{'name': 'docs', 'vg': 'vg0', 'size_gib': 1}],
                                       'volume_groups': [{'name': 'vg0', 'pvs': ['/dev/disk/by-id/ata-A']}],
                                       'smb_shares': [{'name': 'Docs', 'volume': 'docs'}]})

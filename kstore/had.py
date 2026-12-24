@@ -13,7 +13,7 @@ anti-rejeu par numéro croissant). Le lien de réplication doit être un réseau
 circulent en clair, authentifiées.
 
 Règles (boucle toutes les secondes) :
-  - pair muet sur les DEUX chemins pendant 10 s, pair vu actif auparavant (ou ce nœud était actif avant son
+  - pair muet sur les DEUX chemins pendant DEAD_AP (5 s), pair vu actif auparavant (ou ce nœud était actif avant son
     redémarrage), copie locale UpToDate, ce nœud pas en maintenance → bascule automatique (promotion) ;
   - pair passif en maintenance ou cédant la main, ce nœud passif et à jour → promotion (bascule volontaire) ;
   - les deux nœuds passifs, aucun en maintenance : celui qui était actif avant redémarrage reprend ;
@@ -70,6 +70,8 @@ RES_N3 = ['kha', 'khb', 'khc']
 MEMOIRE = '/var/lib/kstore-ha/memoire.json'     # 3 nœuds : mémoire des ressources (StateDirectory du service)
 NOEUDS_VU = '/run/kstore-ha/noeuds.json'        # 3 nœuds : dernier battement de chaque autre nœud, lu par kstore.fence
 MAINT_PROC = '/var/lib/kstore-ha/maintenance.json'   # étapes de la dernière entrée / sortie de maintenance (page HA)
+VOLONTAIRE = '/run/kstore-ha/volontaire'    # dernière opération demandée vue (lu par les alertes : kstore.agent.ha)
+FIN_VOLONTAIRE = 30     # s après la fin d'une procédure : retours de ressources encore attendus
 # étapes affichées (libellés traduits par la page, d'après l'identifiant)
 ETAPES = {'entree': ['bascule', 'replication', 'lien'], 'sortie': ['lien', 'synchro', 'activation'],
           'arret': ['services'], 'reprise': ['reprise']}
@@ -98,10 +100,18 @@ def _ecrire(chemin: str, texte: str):
         os.replace(chemin + '.tmp', chemin)
     except OSError:
         pass
-DEAD = 10           # secondes sans battement sur les deux chemins → pair considéré perdu
+DEAD = 10           # secondes sans battement sur les deux chemins → pair considéré perdu (actif / actif, 3 nœuds)
+# actif / passif : 5 s (lot L, 2026-12-24 ; 10 s avant). Pas de faux positif possible du seul fait du démon : la
+# promotion attend aussi que DRBD ait perdu le pair (peer_role ≠ Primary, ping DRBD 2 s + 1 s) ; un démon muet (mise
+# à jour, redémarrage de kstore-ha) sur un pair dont la réplication répond ne déclenche rien. Mesuré au banc
+# d'agrégation (README, journal du 2026-12-24, lot L).
+DEAD_AP = 5
 PRISE = 20          # actif / actif : pair muet pour le témoin depuis PRISE s → ses ressources peuvent être prises
 RETOUR = 30         # actif / actif : ressource rendue à son nœud préféré après RETOUR s de conditions réunies
 ANNONCE = 10        # ARP gratuit de l'IP flottante par le nœud actif, toutes les 10 s
+REESSAI = 30        # reprise incomplète (bug 11) : nouvel essai toutes les REESSAI s
+ESSAIS = 3          # … et après ESSAIS échecs, ressource rendue au pair s'il peut la servir
+ECHEC_MEMOIRE = 600  # ressource rendue après échec : le pair ne la renvoie pas ici pendant ECHEC_MEMOIRE s
 FENETRE = 30
 
 
@@ -172,10 +182,43 @@ def retour_possible(e: dict, r: str) -> bool:
     m, p = e['moi'][r], _res_pair(e['pair']).get(r, {})
     return (e['pair_vivant'] and m.get('role') == 'active' and p.get('role') != 'active' and e['pref'][r] == e['peer']
             and not e['pair'].get('maint') and p.get('disk') == 'UpToDate' and m.get('cs') == 'Connected'
-            and (r != 'kha' or e['pair'].get('hash') == e.get('hash')))
+            and (r != 'kha' or e['pair'].get('hash') == e.get('hash'))
+            # bug 11 : pas de retour vers un nœud qui vient d'échouer à servir r (il l'a rendue)
+            and r not in (e['pair'].get('echecs') or []))
 
 
 def regles_aa(e: dict) -> dict:
+    """regles_aa_base, puis le traitement des reprises incomplètes (bug 11, 1.7.1)."""
+    return regles_incompletes(e, regles_aa_base(e))
+
+
+def regles_incompletes(e: dict, d: dict) -> dict:
+    """Ressource tenue ici dont la reprise a échoué (configuration non appliquée, adresse non posée : jamais d'adresse
+    sans service). Nouvel essai toutes les REESSAI s ; après ESSAIS échecs, rendue au pair s'il est vivant, hors
+    maintenance, avec une copie à jour, la réplication connectée, et sans échec récent de sa part sur cette ressource
+    (pas de va-et-vient). Sinon les essais continuent. Ajoutée après les autres décisions (isolement, double détenteur,
+    retour au nœud préféré passent avant)."""
+    moi, acts = e['moi'], list(d['actions'])
+    deja = {r for _, r, _ in acts}
+    essais, depuis = e.get('essais') or {}, e.get('essai_depuis') or {}
+    for r in e['ressources']:
+        m = moi[r]
+        if m.get('role') != 'active' or not m.get('incomplete') or r in deja or e['maint']:
+            continue
+        p = _res_pair(e['pair']).get(r, {}) if e['pair_vivant'] else {}
+        n = essais.get(r, 0)
+        if (n >= ESSAIS and e['pair_vivant'] and not e['pair'].get('maint') and not e.get('pair_coupe')
+                and p.get('role') != 'active' and p.get('disk') == 'UpToDate' and m.get('cs') == 'Connected'
+                and not p.get('inc') and r not in (e['pair'].get('echecs') or [])):
+            acts.append(('rendre', r, f'reprise de {r} incomplète ici après {n} essais : {r} rendue à {e["peer"]}, '
+                                      'qui a une copie à jour'))
+        elif depuis.get(r) is None or depuis[r] >= REESSAI:
+            acts.append(('reessai', r, f'reprise de {r} incomplète (configuration non appliquée, adresse non posée) : '
+                                       f'essai {n + 1}'))
+    return dict(d, actions=acts)
+
+
+def regles_aa_base(e: dict) -> dict:
     """Décisions actif / actif pour un tour de boucle. e : node, peer, ressources, pref {r: nœud}, moi {r: role, disk,
     cs, peer_role, auto}, maint, pair_vivant, pair (battement : maint, hash, res {r: role, disk, auto}), hash,
     temoin_ok, temoin_pair (secondes depuis le dernier message du pair reçu par le témoin, None si jamais),
@@ -246,7 +289,12 @@ def regles_aa(e: dict) -> dict:
                     continue
                 if m.get('peer_role') == 'Primary':
                     continue        # DRBD voit le pair Primary : battement pas encore à jour (pair qui redémarre)
-                if e['pref'][r] == e['node'] or e['pair'].get('maint') or p.get('disk') != 'UpToDate':
+                if r in (e.get('echecs_ici') or []):
+                    continue        # bug 11 : ce nœud vient de rendre r après des reprises en échec, il ne la reprend pas
+                if r in (e['pair'].get('echecs') or []):
+                    acts.append(('promote', r, f'{r} libre, rendue par {e["peer"]} après des reprises en échec : '
+                                               'ce nœud la prend'))
+                elif e['pref'][r] == e['node'] or e['pair'].get('maint') or p.get('disk') != 'UpToDate':
                     acts.append(('promote', r, f'{r} libre : ce nœud la prend'))
         return {'actions': acts, 'alerte': alerte}
     # pair muet sur les deux chemins, témoin joignable
@@ -337,6 +385,18 @@ def disque_local_perdu(l: dict, perte_depuis: float | None, maintenant: float) -
     return l.get('agregat_ok') is False and perte_depuis is not None and maintenant - perte_depuis >= PERTE
 
 
+def volontaire(l: dict, proc: dict, en_cours: bool, cede: bool, coupe: bool, pairs: list[dict],
+               maintenant: float) -> bool:
+    """Opération HA demandée en cours (V13 : pas d'e-mail « Bascule HA » pour une bascule voulue) : procédure de
+    maintenance / arrêt / reprise ici (et FIN_VOLONTAIRE s après), bascule « Basculer vers » (cede), lien en cours de
+    coupure, ce nœud en maintenance ou noté coupé, ou un nœud vivant qui annonce la même chose dans ses battements
+    (« vol », maintenance, cède, coupe). Une panne (pair muet, aucune annonce) n'est jamais volontaire (pur)."""
+    en_proc = bool(proc.get('etapes')) and (not proc.get('fin') or maintenant - float(proc['fin']) < FIN_VOLONTAIRE)
+    if en_cours or en_proc or cede or coupe or l.get('maintenance') or l.get('coupe_lien') or l.get('pairs_coupes'):
+        return True
+    return any(p.get('vol') or p.get('maint') or p.get('cede') or p.get('coupe') for p in pairs)
+
+
 def pair_pret(l: dict, p: dict, vivant: bool) -> bool:
     """Le pair peut reprendre le service (mêmes conditions que la bascule volontaire, plus son agrégat complet)."""
     return (vivant and p.get('role') == 'passive' and not p.get('maint') and p.get('disk') == 'UpToDate'
@@ -365,6 +425,9 @@ class Demon:
         self.essai_agregat = 0.0                # agrégat : dernière tentative de bascule ou de rattachement
         self.coupe_demandee = False         # entrée en maintenance : battements « je coupe le lien HA » (accusé attendu)
         self.en_cours = False               # procédure de maintenance en cours : aucune décision automatique
+        self.vol_ici = False                # opération demandée en cours ici (annoncée au pair, V13)
+        self.essais: dict[str, tuple[int, float]] = {}   # reprise incomplète : r → (essais, heure du dernier)
+        self.echecs: dict[str, float] = {}  # r rendue au pair après échec de sa reprise ici → heure (bug 11)
         try:
             with open(MAINT_PROC) as fh:
                 self.proc = json.load(fh)
@@ -431,11 +494,17 @@ class Demon:
                  'st_ip': l.get('st_ip'), 'since': l.get('since'), 'liens': l.get('liens'),
                  'roles': l.get('roles'), 'agregat_ok': l.get('agregat_ok'), 'cs': d.get('cs'),
                  # maintenance coupée : « je coupe le lien HA » / nœuds notés en maintenance coupée ici (accusé)
-                 'coupe': self.coupe_demandee, 'ack': l.get('pairs_coupes') or [], 'crepl': bool(l.get('coupe_repl'))}
+                 'coupe': self.coupe_demandee, 'ack': l.get('pairs_coupes') or [], 'crepl': bool(l.get('coupe_repl')),
+                 # opération demandée en cours ici (V13) : le pair ne signale pas comme une panne la bascule qui suit
+                 'vol': self.vol_ici,
+                 # clients connectés à l'adresse du cluster (actif / passif) : accusés « tickle » à la reprise
+                 'conns': l.get('conns') or []}
             if self.aa:
                 m.update({'res': {r: {k: x.get(k) for k in ('role', 'auto', 'gen', 'since')} |
-                                  {'disk': x.get('drbd', {}).get('disk'), 'cs': x.get('drbd', {}).get('cs')}
+                                  {'disk': x.get('drbd', {}).get('disk'), 'cs': x.get('drbd', {}).get('cs'),
+                                   'inc': bool(x.get('incomplete')), 'conns': x.get('conns') or []}
                                   for r, x in (l.get('ressources') or {}).items()},
+                          'echecs': self.echecs_recents(),
                           'vip_b': l.get('vip_b'), 'temoin_ok': self.temoin_ok(), 'mode': 'aa'})
             for u, ip in chemins:
                 try:
@@ -544,14 +613,28 @@ class Demon:
         raise RuntimeError(f'{self.c["peer"]} injoignable : ' + ' ; '.join(erreurs))
 
     # ------------------------------------------------------------------ décisions
+    def noter_volontaire(self, pairs: list[dict]):
+        """V13 : heure de la dernière opération demandée vue (ici ou chez un nœud vivant), lue par les alertes."""
+        maintenant = time.time()
+        self.vol_ici = volontaire(self.local or {}, self.proc or {}, self.en_cours, bool(self.cede),
+                                  bool(self.coupe_demandee), [], maintenant)
+        if self.vol_ici or volontaire({}, {}, False, False, False, pairs, maintenant):
+            _ecrire(VOLONTAIRE, json.dumps({'t': maintenant}))
+
+    def muet(self) -> int:
+        """Silence (s) au-delà duquel le pair est perdu : DEAD_AP en actif / passif, DEAD en actif / actif."""
+        return DEAD if self.aa else DEAD_AP
+
     def pair_vivant(self) -> bool:
-        return time.time() - max(self.vu.values()) < DEAD
+        return time.time() - max(self.vu.values()) < self.muet()
 
     def boucle(self):
         while True:
             try:
                 self.local = agent('ha.status', timeout=60)
+                self.suivre_incompletes()
                 self.suivre_coupes()
+                self.noter_volontaire([self.pair] if self.pair_vivant() else [])
                 # procédure de maintenance en cours, ou lien HA coupé : aucune décision automatique
                 if not (self.en_cours or self.local.get('coupe_lien')):
                     self.decider_aa() if self.aa else self.decider()
@@ -661,8 +744,9 @@ class Demon:
         # pair muet sur les deux chemins
         if l.get('drbd', {}).get('peer_role') == 'Primary':
             return      # DRBD n'a pas encore constaté la perte du pair (ping DRBD) : la promotion serait refusée
-        if (self.pair_vu_actif or l.get('was_active')) and time.time() - self.depart > DEAD:
-            self.action('ha.promote', {'auto': True}, f'pair {self.c["peer"]} muet depuis {DEAD} s sur les deux chemins : '
+        if (self.pair_vu_actif or l.get('was_active')) and time.time() - self.depart > self.muet():
+            self.action('ha.promote', {'auto': True, 'tickle': self.conns_pair('kha')},
+                        f'pair {self.c["peer"]} muet depuis {self.muet()} s sur les deux chemins : '
                                                       'bascule automatique')
             self.pair_vu_actif = False
 
@@ -670,7 +754,8 @@ class Demon:
         l, maintenant = self.local, time.time()
         rs = l.get('ressources') or {}
         moi = {r: {'role': x.get('role'), 'auto': x.get('auto'), 'disk': x.get('drbd', {}).get('disk'),
-                   'cs': x.get('drbd', {}).get('cs'), 'peer_role': x.get('drbd', {}).get('peer_role')} for r, x in rs.items()}
+                   'cs': x.get('drbd', {}).get('cs'), 'peer_role': x.get('drbd', {}).get('peer_role'),
+                   'incomplete': x.get('incomplete')} for r, x in rs.items()}
         ti = self.t_info
         return {'node': self.c['node'], 'peer': self.c['peer'], 'ressources': sorted(rs),
                 'pref': {r: x.get('pref') for r, x in rs.items()}, 'moi': moi, 'maint': bool(l.get('maintenance')),
@@ -678,7 +763,44 @@ class Demon:
                 'temoin_ok': self.temoin_ok(), 'temoin_pair': (ti.get('vus') or {}).get(self.c['peer']),
                 'temoin_depuis': ti.get('depuis'), 'temoin_res': ti.get('ress') or {}, 'demarre': maintenant - self.depart > DEAD,
                 'pret': {r: maintenant - t for r, t in self.pret.items()},
+                'essais': {r: n for r, (n, _) in self.essais.items()}, 'echecs_ici': self.echecs_recents(),
+                'essai_depuis': {r: maintenant - t for r, (_, t) in self.essais.items()},
                 'pair_coupe': self.c['peer'] in (l.get('pairs_coupes') or [])}
+
+    def conns_pair(self, r: str) -> list:
+        """Derniers clients TCP annoncés par le pair qui servait r (accusés « tickle » envoyés à la prise)."""
+        p = self.pair or {}
+        if not self.aa:
+            return p.get('conns') or []
+        return (_res_pair(p).get(r) or {}).get('conns') or []
+
+    def echecs_recents(self) -> list[str]:
+        return sorted(r for r, t in self.echecs.items() if time.time() - t < ECHEC_MEMOIRE)
+
+    def suivre_incompletes(self):
+        """Compteur d'essais remis à zéro dès qu'une ressource n'est plus incomplète (reprise réussie ou rendue)."""
+        rs = (self.local or {}).get('ressources') or {}
+        for r in list(self.essais):
+            x = rs.get(r) or {}
+            if not (x.get('role') == 'active' and x.get('incomplete')):
+                if x.get('role') == 'active':
+                    journal(f'reprise de {r} menée à bout après {self.essais[r][0]} essai(s) : adresse posée')
+                self.essais.pop(r)
+
+    def incomplete(self, op: str, r: str, motif: str):
+        """Bug 11 : reprise incomplète. reessai : la prise est rejouée (DRBD déjà Primary : seule la configuration
+        est appliquée, puis l'adresse posée si tout passe) ; rendre : la ressource part au pair."""
+        n = self.essais.get(r, (0, 0.0))[0]
+        if op == 'rendre':
+            self.echecs[r] = time.time()
+            self.essais.pop(r, None)
+            self.action('ha.demote', {'res': r}, motif)
+            return
+        self.essais[r] = (n + 1, time.time())
+        try:
+            self.action('ha.promote', {'res': r}, motif)
+        except Exception:
+            pass
 
     def decider_aa(self):
         l, p = self.local, self.pair
@@ -723,10 +845,14 @@ class Demon:
                 continue
             if op == 'resolve':
                 self.alerte = f'{r} servie par les deux nœuds après une coupure : copie de ce nœud écartée'
+            if op in ('reessai', 'rendre'):
+                self.incomplete(op, r, motif)
+                return
             try:
                 self.action({'promote': 'ha.promote', 'promote_auto': 'ha.promote', 'promote_force': 'ha.promote',
                              'demote': 'ha.demote', 'resolve': 'ha.resolve'}[op],
-                            {'res': r, 'auto': op in ('promote_auto', 'promote_force'), 'force': op == 'promote_force'},
+                            {'res': r, 'auto': op in ('promote_auto', 'promote_force'), 'force': op == 'promote_force'}
+                            | ({'tickle': self.conns_pair(r)} if op.startswith('promote') else {}),
                             motif)
             except Exception:
                 pass
@@ -1090,6 +1216,9 @@ class Demon:
     def _sortie(self):
         moi = self.c['node']
         l = self.local
+        # sortie demandée : nouvelle tentative pour les ressources rendues après des reprises en échec (bug 11)
+        self.echecs.clear()
+        self.essais.clear()
         # 1. lien HA : battements sur les deux chemins, l'autre nœud efface sa note, contrôle de cohérence
         self._etape('lien', 'encours')
         etait_coupe = bool(l.get('coupe_lien'))
@@ -1154,13 +1283,32 @@ class Demon:
         pref = self.preferees()
         t0 = time.time()
         while pref and time.time() - t0 < RETOUR + 180:
-            tenues = [r for r, x in (self.local.get('ressources') or {}).items() if x.get('role') == 'active']
+            rs = self.local.get('ressources') or {}
+            # bug 10 (1.7.1) : une ressource reprise dont la configuration n'a pas pu être appliquée (« incomplète »,
+            # adresse non posée) n'est pas servie : l'activation n'est pas « faite ». Le démon rejoue la reprise
+            # (REESSAI s) puis la rend au pair après ESSAIS échecs ; l'étape échoue dès que la reprise est abandonnée.
+            tenues = [r for r, x in rs.items() if x.get('role') == 'active' and not x.get('incomplete')]
             if all(r in tenues for r in pref):
                 break
-            self._etape('activation', 'encours', 'retour de ' + ', '.join(pref) + f' après {RETOUR} s de copie à jour')
+            inc = [r for r in pref if (rs.get(r) or {}).get('role') == 'active' and (rs.get(r) or {}).get('incomplete')]
+            rendues = [r for r in pref if r in self.echecs_recents() and (rs.get(r) or {}).get('role') != 'active']
+            if rendues:
+                raise RuntimeError(f'reprise de {", ".join(rendues)} incomplète sur ce nœud (configuration non '
+                                   f'appliquée, voir le journal d\'audit) : rendue au partenaire après {ESSAIS} essais ; '
+                                   'maintenance levée, ce nœud ne sert pas ' + ', '.join(rendues))
+            if inc:
+                self._etape('activation', 'encours', f'reprise de {", ".join(inc)} incomplète (configuration non appliquée, '
+                            f'adresse non posée) : essai {max(self.essais.get(r, (0, 0))[0] for r in inc)} / {ESSAIS}')
+            else:
+                self._etape('activation', 'encours', 'retour de ' + ', '.join(pref) + f' après {RETOUR} s de copie à jour')
             time.sleep(1)
         else:
             if pref:
+                rs = self.local.get('ressources') or {}
+                inc = [r for r in pref if (rs.get(r) or {}).get('incomplete')]
+                if inc:
+                    raise RuntimeError(f'reprise de {", ".join(inc)} incomplète sur ce nœud (configuration non appliquée, '
+                                       'adresse non posée, voir le journal d\'audit) ; maintenance levée')
                 raise RuntimeError(', '.join(pref) + ' pas revenues sur ce nœud (voir les événements) ; maintenance levée')
         self._etape('activation', 'fait', ('sert ' + ', '.join(pref)) if pref else 'passif, prêt à prendre le relais')
         self._proc_fin()
@@ -1237,6 +1385,14 @@ class Demon:
 
 class DemonN3(Demon):
     """3 nœuds : chaque nœud bat vers les deux autres (deux chemins chacun) ; décisions par ressource (regles_n3)."""
+
+    def conns_pair(self, r: str) -> list:
+        """Clients de r annoncés par le dernier nœud vu la servir."""
+        for x in self.autres:
+            y = ((self.hb.get(x) or {}).get('res') or {}).get(r) or {}
+            if y.get('role') == 'active' and y.get('conns'):
+                return y['conns']
+        return []
 
     def __init__(self):
         super().__init__()
@@ -1348,11 +1504,13 @@ class DemonN3(Demon):
                  'res': {r: {k: x.get(k) for k in ('role', 'auto', 'gen', 'since')} |
                          {'disk': (brut.get(r) or {}).get('disk') or x.get('drbd', {}).get('disk'),
                           'cs': (brut.get(r) or {}).get('cs') or x.get('drbd', {}).get('cs'),
-                          'pdsk': (brut.get(r) or {}).get('pdsk')}
+                          'pdsk': (brut.get(r) or {}).get('pdsk'), 'inc': bool(x.get('incomplete')),
+                          'conns': x.get('conns') or []}
                          for r, x in (l.get('ressources') or {}).items()},
+                 'echecs': self.echecs_recents(),
                  'vus': {x: self.vu_il_y_a(x) for x in self.autres}, 'depuis': round(maintenant - self.depart, 1),
                  'coupe': self.coupe_demandee, 'ack': l.get('pairs_coupes') or [], 'crepl': bool(l.get('coupe_repl')),
-                 'mem': {r: dict(v) for r, v in list(self.memoire.items()) if r in RES_N3}}
+                 'vol': self.vol_ici, 'mem': {r: dict(v) for r, v in list(self.memoire.items()) if r in RES_N3}}
             for u, cle in chemins:
                 for n in self.autres.values():
                     try:
@@ -1451,13 +1609,15 @@ class DemonN3(Demon):
         ht = self.hb[t]
         return {'node': me, 'peer': p, 'ressources': [r], 'pref': {r: a},
                 'moi': {r: {'role': x.get('role'), 'auto': x.get('auto'), 'disk': dr.get('disk'), 'cs': dr.get('cs'),
-                            'peer_role': dr.get('peer_role')}},
+                            'peer_role': dr.get('peer_role'), 'incomplete': x.get('incomplete')}},
                 'maint': bool(l.get('maintenance')), 'pair_vivant': self.vivant(p), 'pair': self.hb[p],
                 'hash': l.get('state_hash'), 'temoin_ok': self.vivant(t), 'temoin_nom': t,
                 'temoin_pair': (ht.get('vus') or {}).get(p) if self.vivant(t) else None,
                 'temoin_depuis': ht.get('depuis') or 0, 'temoin_res': {k: v for k, v in self.memoire.items() if k in RES_N3},
                 'demarre': maintenant - self.depart > DEAD,
                 'pret': {r: maintenant - self.pret[r]} if r in self.pret else {},
+                'essais': {r: self.essais[r][0]} if r in self.essais else {}, 'echecs_ici': self.echecs_recents(),
+                'essai_depuis': {r: maintenant - self.essais[r][1]} if r in self.essais else {},
                 'pair_coupe': p in (l.get('pairs_coupes') or []), 'tiers_coupe': t in (l.get('pairs_coupes') or [])}
 
     def decider_n3(self):
@@ -1514,10 +1674,14 @@ class DemonN3(Demon):
                 continue
             if op == 'resolve':
                 self.alerte = f'{r} servie par les deux nœuds après une coupure : copie de ce nœud écartée'
+            if op in ('reessai', 'rendre'):
+                self.incomplete(op, r, motif)
+                return
             try:
                 self.action({'promote': 'ha.promote', 'promote_auto': 'ha.promote', 'promote_force': 'ha.promote',
                              'demote': 'ha.demote', 'resolve': 'ha.resolve'}[op],
-                            {'res': r, 'auto': op in ('promote_auto', 'promote_force'), 'force': op == 'promote_force'},
+                            {'res': r, 'auto': op in ('promote_auto', 'promote_force'), 'force': op == 'promote_force'}
+                            | ({'tickle': self.conns_pair(r)} if op.startswith('promote') else {}),
                             motif)
             except Exception:
                 pass
@@ -1529,7 +1693,9 @@ class DemonN3(Demon):
         while True:
             try:
                 self.local = agent('ha.status', timeout=60)
+                self.suivre_incompletes()
                 self.suivre_coupes()
+                self.noter_volontaire([self.hb[x] for x in self.autres if self.vivant(x)])
                 if not (self.en_cours or self.local.get('coupe_lien')):
                     self.decider_n3()
             except Exception as e:

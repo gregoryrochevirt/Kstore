@@ -21,6 +21,7 @@ SMB_CONF = '/etc/samba/smb.conf'
 DIRECTORY = '/etc/kstore/directory.json'
 SNAPROOT = f'{SRV}/.snap'
 RECYCLE_DIR = '.corbeille'
+CORBEILLE_PREP = '/usr/libexec/kstore/corbeille-prep'
 
 
 # --------------------------------------------------------------------------------------------- NFS
@@ -59,10 +60,13 @@ def render_nfs_conf(state: DesiredState) -> str:
 
 def exportfs_state() -> dict[str, set[str]]:
     """exportfs -s : « chemin  client(options) » — seule sortie disponible, format stable et testé."""
+    return _parse_exportfs(run(['exportfs', '-s'], check=False, quiet=True).stdout)
+
+
+def _parse_exportfs(texte: str) -> dict[str, set[str]]:
     out: dict[str, set[str]] = {}
-    p = run(['exportfs', '-s'], check=False, quiet=True)
     cur = None
-    for line in p.stdout.splitlines():
+    for line in (texte or '').splitlines():
         if not line.strip():
             continue
         if line[0] not in ' \t':
@@ -78,18 +82,100 @@ def exportfs_state() -> dict[str, set[str]]:
     return out
 
 
+def instances_nfs(desired: DesiredState) -> dict[str, dict] | None:
+    """Haute disponibilité actif / actif ou 3 nœuds : une instance NFS par ressource DRBD de ce nœud (bug 8, identité
+    NFS 4.1 propre : kstore/nfsinst.py). Renvoie {ressource: {exports, conf, instance, fw}} (exports vides : instance
+    à arrêter), ou None hors de ces modes (tout reste au nfsd de l'hôte)."""
+    from . import ha, network
+    c = ha.conf()
+    if not c or not ha.multi(c):
+        return None
+    from .. import nfsinst
+    vr = ha._vols_par_res(desired)
+    fw = network.fw_courant()
+    g = desired.nfs_globals
+    out = {}
+    for r in ha.ressources(c):
+        st = desired.model_copy(update={'nfs_exports': [e for e in desired.nfs_exports if vr.get(e.volume) == r]})
+        vip = ha._rc(c, r)['vip']
+        out[r] = {'exports': render_exports(st) if st.nfs_exports else '',
+                  'conf': nfsinst.render_conf(g.threads, list(g.versions), c['cluster'], r),
+                  'instance': json.dumps({'res': r, 'cluster': c['cluster'], 'vip': vip, 'iface': c['iface'],
+                                          'scope': nfsinst.scope(c['cluster'], r)}, indent=1, sort_keys=True) + '\n',
+                  'fw': nfsinst.render_fw(fw, c['iface'])}
+    return out
+
+
+def _inst_actif(r: str) -> bool:
+    from .. import nfsinst
+    return unit_props(nfsinst.UNITE.format(r)).get('ActiveState') == 'active'
+
+
+def _inst_fichiers(r: str) -> dict:
+    from .. import nfsinst
+    d = f'{nfsinst.ETC}/{r}'
+    return {k: read(f'{d}/{f}', '') for k, f in (('exports', 'exports'), ('conf', 'nfs.conf'),
+                                                 ('instance', 'instance.json'), ('fw', 'fw.nft'))}
+
+
+def _inst_ecrire(r: str, f: dict):
+    from .. import nfsinst
+    d = f'{nfsinst.ETC}/{r}'
+    for k, nom in (('exports', 'exports'), ('conf', 'nfs.conf'), ('instance', 'instance.json'), ('fw', 'fw.nft')):
+        write_atomic(f'{d}/{nom}', f.get(k) or '', 0o644 if k != 'fw' else 0o600)
+
+
+def _inst_appliquer(r: str, voulu: dict, avant: dict, actif: bool):
+    """Instance r : démarrée (exports présents), exports relus (exportfs -ra dans l'instance), redémarrée si son
+    identité, son adresse, sa configuration ou son pare-feu changent, arrêtée sans exports."""
+    from .. import nfsinst
+    u = nfsinst.UNITE.format(r)
+    if not voulu['exports']:
+        if actif:
+            systemctl('stop', u, check=False)
+        return
+    _inst_ecrire(r, voulu)
+    if not actif:
+        systemctl('reset-failed', u, check=False)
+        systemctl('start', u)
+    elif any(voulu[k] != avant.get(k) for k in ('conf', 'instance', 'fw')):
+        systemctl('restart', u)
+    else:
+        nfsinst.dans(r, ['exportfs', '-ra'])
+
+
+def _inst_exports(r: str) -> dict[str, set[str]]:
+    from .. import nfsinst
+    return _parse_exportfs(nfsinst.dans(r, ['exportfs', '-s'], check=False).stdout)
+
+
 def plan_nfs(desired: DesiredState) -> list[Unit]:
-    want = render_exports(desired)
+    nfs_off = any(sv.name == 'nfs' and not sv.enabled for sv in desired.services)
+    inst = instances_nfs(desired)
+    hote = desired
+    if inst is not None:
+        # exports des volumes d'une ressource DRBD : servis par l'instance de la ressource, pas par l'hôte
+        from . import ha
+        vr = ha._vols_par_res(desired)
+        dans_inst = {e.key for e in desired.nfs_exports if vr.get(e.volume) in inst}
+        hote = desired.model_copy(update={'nfs_exports': [e for e in desired.nfs_exports if e.key not in dans_inst]})
+        if nfs_off:
+            inst = {r: dict(v, exports='') for r, v in inst.items()}
+    want = render_exports(hote)
     conf = render_nfs_conf(desired)
     have, have_conf = read(EXPORTS, ''), read(NFS_CONF, '')
     # nfs-server en échec alors qu'il y a des exports : au démarrage, le générateur nfs-server-generator (nfs.systemd(7))
     # fait dépendre nfs-server du montage de chaque chemin exporté ; un volume haute disponibilité pas encore monté
     # (copie DRBD Secondary au démarrage) le fait échouer. Il faut le relancer une fois le volume monté (banc
     # actif / actif 2026-12-20 : datastore B muet après le redémarrage brutal de 01a).
-    nfs_off = any(sv.name == 'nfs' and not sv.enabled for sv in desired.services)
-    relancer = bool(desired.nfs_exports) and not nfs_off and \
+    relancer = bool(hote.nfs_exports) and not nfs_off and \
         unit_props('nfs-server.service').get('ActiveState') != 'active'
-    if want == have and conf == have_conf and not relancer:
+    inst_avant = {r: _inst_fichiers(r) for r in inst or {}}
+    inst_actif = {r: _inst_actif(r) for r in inst or {}}
+    inst_change = [r for r, v in (inst or {}).items()
+                   if (bool(v['exports']) != inst_actif[r]) or
+                   (v['exports'] and any(v[k] != inst_avant[r][k] for k in ('exports', 'conf', 'instance', 'fw')))]
+    if want == have and conf == have_conf and not relancer and not inst_change:
         return []
     old_lines = {l.split()[0]: l for l in (have or '').splitlines() if l and not l.startswith('#')}
     new_lines = {l.split()[0]: l for l in want.splitlines() if l and not l.startswith('#')}
@@ -107,6 +193,15 @@ def plan_nfs(desired: DesiredState) -> list[Unit]:
     if conf != have_conf:
         steps.append(Step('nfs.conf.set', NFS_CONF, 'modifié' if have_conf else '—',
                           'versions ' + ', '.join(desired.nfs_globals.versions)))
+    for r in inst_change:
+        v = inst[r]
+        chemins = ' '.join(l.split()[0] for l in v['exports'].splitlines() if l and not l.startswith('#'))
+        if not v['exports']:
+            steps.append(Step('nfs.instance.stop', f'NFS {r}', 'servi', '—'))
+        elif not inst_actif[r]:
+            steps.append(Step('nfs.instance.start', f'NFS {r}', '—', chemins))
+        else:
+            steps.append(Step('nfs.instance.set', f'NFS {r}', 'modifié', chemins))
 
     def do():
         for e in desired.nfs_exports:
@@ -120,16 +215,27 @@ def plan_nfs(desired: DesiredState) -> list[Unit]:
             systemctl('reset-failed', 'nfs-server.service', check=False)
             systemctl('start', 'nfs-server.service')
         run(['exportfs', '-ra'])
+        for r in inst_change:
+            _inst_appliquer(r, inst[r], inst_avant[r], inst_actif[r])
         fault('nfs')
 
     def verify():
         st = exportfs_state()
-        for e in desired.nfs_exports:
+        for e in hote.nfs_exports:
             p_ = _path(desired, e.volume, e.subpath)
             if unit_props('nfs-server.service').get('ActiveState') != 'active':
-                return
+                break
             if p_ not in st or not {c.host for c in e.clients} <= st[p_]:
                 raise RuntimeError(f'export {p_} absent de exportfs -s après application')
+        for r, v in (inst or {}).items():
+            if not v['exports']:
+                if _inst_actif(r):
+                    raise RuntimeError(f'instance NFS {r} encore active sans export')
+                continue
+            si = _inst_exports(r)
+            for l in v['exports'].splitlines():
+                if l and not l.startswith('#') and l.split()[0] not in si:
+                    raise RuntimeError(f'export {l.split()[0]} absent de l\'instance NFS {r} après application')
 
     def undo():
         if have:
@@ -144,8 +250,39 @@ def plan_nfs(desired: DesiredState) -> list[Unit]:
             if unit_props('nfs-server.service').get('ActiveState') == 'active':
                 systemctl('restart', 'nfs-server.service', check=False)
         run(['exportfs', '-ra'], check=False)
+        for r in inst_change:
+            try:
+                if inst_actif[r]:
+                    _inst_ecrire(r, inst_avant[r])
+                    systemctl('restart', nfsinst_unite(r), check=False)
+                else:
+                    systemctl('stop', nfsinst_unite(r), check=False)
+            except Exception as e:
+                log(f'instance NFS {r} : retour arrière : {e}')
     imp = 'redémarrage nfs-server (versions/threads)' if conf != have_conf else ''
     return [Unit('nfs', 'Exports NFS', steps, do, undo, verify, impact=imp)]
+
+
+def nfs_fw_refresh():
+    """Pare-feu changé : règles NFS reportées dans les instances NFS en marche (sans les redémarrer)."""
+    from . import ha, network
+    from .. import nfsinst
+    c = ha.conf()
+    if not c or not ha.multi(c):
+        return
+    fw = network.fw_courant()
+    for r in ha.ressources(c):
+        if not _inst_actif(r):
+            continue
+        texte = nfsinst.render_fw(fw, c['iface'])
+        write_atomic(f'{nfsinst.ETC}/{r}/fw.nft', texte, 0o600)
+        nfsinst.dans(r, ['nft', '-f', f'{nfsinst.ETC}/{r}/fw.nft'] if texte else
+                     ['nft', 'delete', 'table', 'inet', 'kstore'], check=False)
+
+
+def nfsinst_unite(r: str) -> str:
+    from .. import nfsinst
+    return nfsinst.UNITE.format(r)
 
 
 # --------------------------------------------------------------------------------------------- SMB
@@ -169,7 +306,11 @@ def render_smb_conf(state: DesiredState, d: dict | None = None) -> str:
              '   log level = 1', '   logging = systemd',
              '   ea support = yes', '   vfs objects = acl_xattr',
              '   map acl inherit = yes', '   store dos attributes = yes',
-             '   unix extensions = no']
+             '   unix extensions = no',
+             # corbeille (partages avec vfs_recycle) : un dossier par utilisateur ; en AD « DOMAINE.nom », pour qu'un
+             # compte local et un compte du domaine (ou de deux domaines) de même nom n'aient pas le même dossier
+             # (déplacement impossible = fichier effacé définitivement par vfs_recycle)
+             f'   recycle:repository = {RECYCLE_DIR}/' + ('%D.%U' if d.get('mode') == 'ad' else '%U')]
     if g.interfaces:
         lines += [f'   interfaces = lo {" ".join(g.interfaces)}', '   bind interfaces only = yes']
     if d.get('mode') == 'ad':
@@ -226,9 +367,13 @@ def share_params(state: DesiredState, s: SmbShare) -> list[tuple[str, str]]:
         vfs.append('recycle')
         # recycle:touch : date d'accès = date de suppression, lue par la purge quotidienne (recycle_purge) ;
         # .corbeille créée par kstore en 1777 sans ACL (_corbeille_racine), puis un dossier 0700 par utilisateur :
-        # chacun ne voit que ses propres fichiers supprimés
-        p += [('recycle:repository', f'{RECYCLE_DIR}/%U'), ('recycle:keeptree', 'yes'), ('recycle:versions', 'yes'),
-              ('recycle:touch', 'yes'), ('recycle:directory_mode', '0700')]
+        # chacun ne voit que ses propres fichiers supprimés. recycle:repository est dans les globales (nom du dossier
+        # selon le mode local / AD, render_smb_conf) ; le dossier de l'utilisateur est préparé à la connexion par
+        # kstore.corbeille (root preexec : créé à son nom, dossier usurpé écarté). Samba neutralise ' " ` ; $ % dans
+        # ses substitutions : les apostrophes protègent l'appel.
+        p += [('recycle:keeptree', 'yes'), ('recycle:versions', 'yes'),
+              ('recycle:touch', 'yes'), ('recycle:directory_mode', '0700'),
+              ('root preexec', f"{CORBEILLE_PREP} '{path}' '%D' '%U' '%u'")]
         if s.recycle_exclude:
             p.append(('recycle:exclude', ','.join(s.recycle_exclude)))
         if s.recycle_exclude_dir:
@@ -513,6 +658,12 @@ def nfs_clients() -> list[str]:
             for l in info.splitlines():
                 if l.startswith('address:'):
                     out.append(l.split(':', 1)[1].strip().strip('"'))
+    from . import ha
+    c = ha.conf()
+    if c and ha.multi(c):       # clients des instances NFS des ressources haute disponibilité
+        from .. import nfsinst
+        for r in ha.ressources(c):
+            out += nfsinst.clients(r)
     return out
 
 

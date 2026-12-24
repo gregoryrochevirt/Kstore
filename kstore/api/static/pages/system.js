@@ -101,15 +101,20 @@
         ['Valide du', K.date(t.not_before)], ['Valide jusqu\'au', K.date(t.not_after)], ['Autosigné', t.self_signed ? K.pill('autosigné', 'warn', false) : K.pill('signé par une autorité', 'ok', false)],
         ['Empreinte SHA-256', h('span', { class: 'mono' }, t.sha256)]]) : K.note('Aucun certificat.', 'warn'));
       if (admin) {
+        // 1.7.1 : le certificat est rechargé à chaud (pas de redémarrage) ; repli : redémarrage différé de l'API
+        const tlsFait = (r, ok) => {
+          K.toast(r && r.reloaded ? ok : 'Certificat en place ; l\'API redémarre, la page se recharge.', 'ok', 6000);
+          setTimeout(() => location.reload(), r && r.reloaded ? 2000 : 6000);
+        };
         const cert = h('textarea', { class: 'input', rows: 7, spellcheck: 'false', 'aria-label': 'certificat PEM' });
         const key = h('textarea', { class: 'input', rows: 7, spellcheck: 'false', 'aria-label': 'clé privée PEM' });
         tlsBody.append(K.advanced('Remplacer le certificat',
-          K.field('Certificat (PEM, chaîne complète)', cert), K.field('Clé privée (PEM, non chiffrée)', key, 'Contrôles : correspondance clé/certificat, validité ; l\'API redémarre ensuite.'),
+          K.field('Certificat (PEM, chaîne complète)', cert), K.field('Clé privée (PEM, non chiffrée)', key, 'Contrôles : correspondance clé/certificat, validité ; le certificat est pris en compte sans redémarrer l\'API.'),
           h('div', { class: 'btn-row' }, K.btn('Installer', async () => {
             const r = await K.post('/api/tls', { cert: cert.value, key: key.value }); key.value = '';
-            K.toast(r.restart || 'Certificat installé.', 'ok'); setTimeout(() => location.reload(), 4000);
+            tlsFait(r, 'Certificat installé et en service ; la page se recharge.');
           }, 'btn-primary', {}, 'upload'), K.btn('Régénérer un autosigné', async () => {
-            await K.post('/api/tls/selfsigned'); K.toast('Certificat autosigné régénéré ; l\'API redémarre.', 'ok'); setTimeout(() => location.reload(), 4000);
+            tlsFait(await K.post('/api/tls/selfsigned'), 'Certificat autosigné régénéré et en service ; la page se recharge.');
           }, '', {}, 'refresh-cw'))));
       }
       el.append(h('div', { class: 'sep' }), K.card('Certificat HTTPS', tlsBody, null, 'lock-keyhole'));

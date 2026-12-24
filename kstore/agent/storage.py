@@ -157,6 +157,23 @@ def wipe(byid: str):
     run(['udevadm', 'settle'], check=False)
 
 
+def effacer_membre(disque: str):
+    """Disque sorti d'un pool ZFS, d'un RAID md ou d'un groupe LVM détruit : rendu vide pour être reproposé (bug 9,
+    2026-12-24 : après « Destruction du pool », sdd1 restait zfs_member et la table GPT en place, /api/disks le voyait
+    non vide). Seulement les disques entiers /dev/disk/by-id (jamais une ressource répliquée /dev/drbd ni un RAID).
+    Doc : zpool-labelclear(8) (étiquettes ZFS de la partition 1 créée par zpool sur un disque entier ; sur le disque
+    seul, labelclear échoue), md(4) / mdadm --zero-superblock, wipefs(8) -a (signatures et tables GPT primaire +
+    secours + PMBR ; relecture de la table par le noyau)."""
+    if not disque.startswith('/dev/disk/') or not os.path.exists(disque):
+        return
+    for part in (disque + '-part1', disque):
+        if os.path.exists(part):
+            run(['zpool', 'labelclear', '-f', part], check=False, quiet=True)
+    run(['mdadm', '--zero-superblock', disque], check=False, quiet=True)
+    run(['wipefs', '-a', disque], check=False)
+    run(['udevadm', 'settle'], check=False)
+
+
 # --------------------------------------------------------------------------------------------- lecture LVM / md / zfs
 def _num(v):
     if v in (None, ''):
@@ -449,7 +466,7 @@ def observe() -> dict:
         if name not in units and os.path.exists(v['dev']):
             t = run(['blkid', '-o', 'value', '-s', 'TYPE', v['dev']], check=False, quiet=True).stdout.strip()
             if t in ('ext4', 'xfs'):
-                v['fs'], v['mounted'] = t, False
+                v['fs'], v['mounted'], v['fs_lu'] = t, False, True
     for name, ds in datasets.items():
         vols[name] = {'name': name, 'backing': {'zpool': ds['pool']}, 'dataset': ds['dataset'],
                       'size': ds['volsize'] or ds['refquota'], 'thin': False,
@@ -827,11 +844,58 @@ def _uuid_of(dev: str) -> str:
     return u
 
 
+# Haute disponibilité : délai d'attente du périphérique d'un volume HA (comme x-systemd.device-timeout= de fstab, que
+# systemd-fstab-generator traduit en JobRunningTimeoutSec= sur l'unité .device). Au démarrage, nfs-server-generator
+# (nfs.systemd(7)) ajoute RequiresMountsFor= pour chaque chemin exporté : sur un nœud qui servait le cluster avant
+# l'arrêt, le volume HA (sur DRBD, pas encore promu) était attendu 90 s (délai par défaut des périphériques) avant que
+# le démarrage continue (banc lot L 2026-12-24 20:46 : local-fs.target à 1 min 31 s, « Timed out waiting for device »).
+DELAI_PERIPH_HA = 10
+DROPIN_HA = 'kstore-ha-delai.conf'
+
+
+def _dropin_dir(dev_uuid: str) -> str:
+    unit = run(['systemd-escape', '--path', '--suffix=device', f'/dev/disk/by-uuid/{dev_uuid}'],
+               quiet=True).stdout.strip()
+    return f'{UNIT_DIR}/{unit}.d'
+
+
+def delais_ha() -> bool:
+    """Délai court sur le périphérique de chaque volume HA (unités WantedBy=kstore-ha-actif.target) et de chaque volume
+    d'un agrégat (LUN distantes : options _netdev,nofail), retiré pour les autres. Sans lui, un périphérique absent au
+    démarrage (nœud passif, membre éteint) fait attendre 90 s nfs-server, que nfs-server-generator ordonne après les
+    chemins exportés. Appelé à chaque montage et au démarrage du moteur (installations d'avant ce correctif). Vrai si
+    modifié (daemon-reload à faire)."""
+    voulus = set()
+    for u in glob.glob(f'{UNIT_DIR}/srv-kstore-*.mount'):
+        t = read(u, '') or ''
+        m = re.search(r'^What=/dev/disk/by-uuid/(\S+)$', t, re.M)
+        if m and (re.search(r'^WantedBy=kstore-ha-actif\.target$', t, re.M)
+                  or re.search(r'^Options=.*\b_netdev\b.*\bnofail\b', t, re.M)):
+            voulus.add(_dropin_dir(m.group(1)))
+    texte = f'# Généré par kstore (volume haute disponibilité ou agrégat)\n[Unit]\nJobRunningTimeoutSec={DELAI_PERIPH_HA}\n'
+    change = False
+    for d in voulus:
+        if read(f'{d}/{DROPIN_HA}') != texte:
+            os.makedirs(d, exist_ok=True)
+            write_atomic(f'{d}/{DROPIN_HA}', texte, 0o644)
+            change = True
+    for f in glob.glob(f'{UNIT_DIR}/dev-disk-by*.device.d/{DROPIN_HA}'):
+        if os.path.dirname(f) not in voulus:
+            os.unlink(f)
+            try:
+                os.rmdir(os.path.dirname(f))
+            except OSError:
+                pass
+            change = True
+    return change
+
+
 def _enable_mount(v: Volume):
     dev = volume_device(v)
     unit = _unit_name(v.mountpoint)
     os.makedirs(v.mountpoint, exist_ok=True)
     write_atomic(f'{UNIT_DIR}/{unit}', _mount_unit_text(v, _uuid_of(dev), _backing(v)))
+    delais_ha()
     systemctl('daemon-reload')
     systemctl('enable', '--now', unit)
     os.chmod(v.mountpoint, 0o755)
@@ -842,6 +906,7 @@ def _disable_mount(v: Volume):
     if os.path.exists(f'{UNIT_DIR}/{unit}'):
         systemctl('disable', '--now', unit, check=False)
         os.unlink(f'{UNIT_DIR}/{unit}')
+        delais_ha()
         systemctl('daemon-reload')
     if os.path.isdir(v.mountpoint) and not os.path.ismount(v.mountpoint):
         try:
@@ -1004,6 +1069,11 @@ def plan(desired: DesiredState, obs: dict, dks: list[dict]) -> list[Unit]:
     # ---- volumes
     for v in desired.volumes:
         o = st['volumes'].get(v.name)
+        if o is not None and v.fs == 'none' and o.get('fs_lu'):
+            # volume bloc (LUN) que le client a formaté lui-même : le système de fichiers lu dedans est le sien, pas un
+            # changement de type (banc lot L 2026-12-24 : LUN servie par le cluster, ext4 posé par le client → plan
+            # refusé sur le nœud promu, « changement de système de fichiers (ext4 → none) »)
+            o = {k: x for k, x in o.items() if k not in ('fs', 'mounted', 'fs_lu')} | {'fs': 'none'}
         if o is None:
             units.append(_unit_volume_create(v, libre))
             if v.cache:
@@ -1059,24 +1129,35 @@ def plan(desired: DesiredState, obs: dict, dks: list[dict]) -> list[Unit]:
                 run(['vgremove', '-y', '-f', name])
                 for p in o['pvs']:
                     run(['pvremove', '-y', p['dev']], check=False)
+                    effacer_membre(p['id'])
             units.append(Unit('delete-vg', f'Suppression du groupe {name}', [Step('vg.remove', name, f'{len(o["pvs"])} PV', '—')],
                               do, None, impact='données détruites', confirm=[name]))
     for name in st['zpools']:
         if name not in {z.name for z in desired.zpools}:
             if any(v['backing'].get('zpool') == name and v['name'] in voulus for v in st['volumes'].values()):
                 raise PlanError(f'pool {name} encore utilisé')
+            z = st['zpools'][name]
+            membres = sorted({*z['disks'], *(z.get('spares') or []), *(z.get('cache') or []), *(z.get('log') or [])})
+
+            def do(name=name, membres=membres):
+                run(['zpool', 'destroy', '-f', name])
+                for d in membres:
+                    effacer_membre(d)
             units.append(Unit('delete-pool', f'Destruction du pool {name}', [Step('zpool.destroy', name, 'présent', '—')],
-                              lambda name=name: run(['zpool', 'destroy', '-f', name]), None, impact='données détruites',
-                              confirm=[name]))
+                              do, None, impact='données détruites', confirm=[name]))
+    vgs_gardes = {vg.name for vg in desired.volume_groups}
     for name, r in st['raids'].items():
         if name not in {x.name for x in desired.raids}:
-            if any(p['id'] == f'/dev/md/{name}' for vg in st['vgs'].values() for p in vg['pvs']):
+            # un groupe posé sur ce RAID et supprimé dans le même plan (unité ci-dessus, jouée avant) ne le retient pas
+            if any(p['id'] == f'/dev/md/{name}' for n, vg in st['vgs'].items() for p in vg['pvs']
+                   if n in vgs_gardes or TAG not in vg['tags']):
                 raise PlanError(f'RAID {name} encore utilisé par un groupe')
 
             def do(name=name, r=r):
                 run(['mdadm', '--stop', f'/dev/md/{name}'])
-                for d in r['disks']:
+                for d in sorted({*r['disks'], *(r.get('spares') or []), *(r.get('faulty') or [])}):
                     run(['mdadm', '--zero-superblock', d], check=False)
+                    effacer_membre(d)
                 _mdadm_conf()
             units.append(Unit('delete-pool', f'Arrêt du RAID {name}', [Step('md.stop', f'/dev/md/{name}', 'actif', '—')],
                               do, None, impact='données détruites', confirm=[name]))
@@ -1809,13 +1890,77 @@ def _quota_user_on(v: Volume):
     elif v.fs == 'xfs':
         etat = run(['xfs_quota', '-x', '-c', 'state -u', v.mountpoint], check=False, quiet=True).stdout
         if not re.search(r'Enforcement:\s*ON', etat):
-            raise PlanError(f'volume {v.name} : quotas utilisateur XFS inactifs (volume monté sans uquota, créé avant '
-                            'la 1.7.0) ; le remonter (redémarrage) après mise à jour')
+            raise PlanError(f'volume {v.name} : quotas utilisateur XFS inactifs (volume occupé, remontage avec uquota '
+                            'impossible) ; ils seront actifs après redémarrage du serveur')
+
+
+def _exports_de(chemin: str) -> list[str]:
+    """Clients NFS exportés pour ce chemin (exportfs -s : « <chemin> <client>(<options>) … », une ligne par chemin ;
+    un chemin long est suivi du client sur la ligne suivante)."""
+    p = run(['exportfs', '-s'], check=False, quiet=True)
+    jetons = p.stdout.split()
+    out, cur = [], None
+    for t in jetons:
+        if t.startswith('/'):
+            cur = t
+        elif cur == chemin and '(' in t:
+            out.append(t.split('(', 1)[0])
+    return out
+
+
+def _remonter(v: Volume) -> bool:
+    """Démonte puis remonte un volume (unité .mount) : XFS ne prend les options de quota qu'au montage, jamais au
+    remontage (xfs(5)). Les exports NFS du volume (qui le retiennent) sont retirés le temps du remontage puis
+    rétablis (exportfs -r). False si le volume est occupé (fichiers ouverts par SMB, iSCSI…)."""
+    clients = _exports_de(v.mountpoint)
+    for c in clients:
+        run(['exportfs', '-u', f'{c}:{v.mountpoint}'], check=False)
+    try:
+        p = run(['systemctl', 'restart', _unit_name(v.mountpoint)], check=False)
+        return p.returncode == 0 and os.path.ismount(v.mountpoint)
+    finally:
+        if not os.path.ismount(v.mountpoint):
+            systemctl('start', _unit_name(v.mountpoint), check=False)
+        if clients:
+            run(['exportfs', '-r'], check=False)
+
+
+def _unit_montage_quota_user(v: Volume) -> Unit | None:
+    """Volume ext4 / XFS créé avant la 1.7.0 (unité de montage « defaults,prjquota ») : option de quota utilisateur
+    ajoutée (ext4 usrquota, XFS uquota). Sans elle, ext4 perd l'application des quotas utilisateur au redémarrage et
+    XFS ne les active jamais (V9, 2026-12-24). XFS : remontage du volume (quelques secondes, exports NFS rétablis)."""
+    if v.fs not in ('ext4', 'xfs') or not v.quota or v.jbod:
+        return None
+    chemin = f'{UNIT_DIR}/{_unit_name(v.mountpoint)}'
+    texte = read(chemin, '') or ''
+    m = re.search(r'^Options=(\S*)$', texte, re.M)
+    if not m:
+        return None
+    opts = m.group(1).split(',')
+    voulue = 'usrquota' if v.fs == 'ext4' else 'uquota'
+    if voulue in opts or (v.fs == 'xfs' and ({'usrquota', 'quota', 'uqnoenforce'} & set(opts))):
+        return None
+    nouveau = texte.replace(m.group(0), 'Options=' + ','.join(opts + [voulue]), 1)
+
+    def do():
+        write_atomic(chemin, nouveau)
+        systemctl('daemon-reload')
+        if v.fs == 'xfs' and os.path.ismount(v.mountpoint) and not _remonter(v):
+            log(f'volume {v.name} occupé : remontage avec uquota impossible, quotas utilisateur actifs au prochain '
+                'redémarrage')
+    return Unit('volume', f'Montage de {v.name} : quotas utilisateur',
+                [Step('mount.options', v.mountpoint, m.group(1), ','.join(opts + [voulue]))], do, None,
+                impact='volume démonté puis remonté (quelques secondes)' if v.fs == 'xfs' and
+                os.path.ismount(v.mountpoint) else '')
 
 
 def plan_user_quotas(desired: DesiredState, applied: DesiredState | None) -> list[Unit]:
     units = []
     vols = {v.name: v for v in desired.volumes}
+    for nom in sorted({q.volume for q in desired.user_quotas}):
+        u = _unit_montage_quota_user(vols[nom])
+        if u:
+            units.append(u)
     for q in desired.user_quotas:
         v = vols[q.volume]
         if v.fs == 'zfs':

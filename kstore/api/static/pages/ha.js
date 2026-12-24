@@ -29,8 +29,15 @@
     vip: 'Adresse IP du cluster', local_ip: 'Adresse de réplication de ce nœud', peer_ip: 'Adresse de réplication du partenaire' };
 
   /* edit : statut du nœud (cluster déjà configuré) → assistant réduit « Modifier le réseau » (management, stockage). */
-  function setupWizard(disks, ifaces, edit, role, host) {
-    const libres = disks.filter((d) => d.byid && !d.os && d.empty !== false);
+  function setupWizard(disks, ifaces, edit, role, host, agg) {
+    // agrégat de capacité (usage ha, page Agrégation) : les LUN iSCSI des membres complètent le disque local choisi ;
+    // elles ne sont pas proposées comme disque de données (2026-12-24, lot L)
+    const membres = (agg && agg.head && agg.head.usage === 'ha' ? agg.head.members : []) || [];
+    const lunsMembres = new Set(membres.map((m) => m.byid));
+    const libres = disks.filter((d) => d.byid && !d.os && d.empty !== false && !lunsMembres.has(d.byid));
+    const noteAgregat = () => membres.length ? K.note(h('div', {}, h('b', {}, K.t('Agrégat : {n} ajoutée(s) au disque choisi', { n: K.plural(membres.length, 'LUN de membre', 'LUN de membres') })), ' — ',
+      membres.map((m) => m.name + ' (' + K.bytes(m.size) + (m.state === 'ok' ? '' : ', ' + K.t('PERDU')) + ')').join(', '),
+      '. ', K.t('Actif / passif seulement ; l\'autre tête apporte sa propre capacité.'))) : null;
     const adr = (n) => (ifaces.find((i) => i.name === n) || { addresses: [] }).addresses;
     const lib = (i) => [i.name, i.name + (i.addresses.length ? ' — ' + i.addresses.join(', ') : ' — ' + K.t('sans adresse'))];
     // ports d'un agrégat et interface de réplication : jamais proposés pour le management ni le stockage
@@ -93,7 +100,11 @@
             { value: 'rejoindre', icon: 'split', tone: 'system', title: 'Rejoindre un cluster', text: 'Second nœud (ou 2e et 3e à 3 nœuds) : il reçoit une copie complète des données.' },
             { value: 'temoin', icon: 'eye', tone: 'system', title: 'Témoin', text: 'Troisième machine d\'un cluster actif / actif : elle départage les deux nœuds, ne stocke rien.' }], c.mode);
           return c._ch;
-        }, collect: (c) => { c.mode = c._ch.val(); } },
+        }, collect: (c) => {
+          c.mode = c._ch.val();
+          // bug 12 (1.7.1) : stockage local dans la configuration → création et ajout refusés (aussi par le moteur)
+          if (['creer', 'rejoindre'].includes(c.mode) && (K._haLocal || []).length) return K.t('Stockage local hors du disque répliqué : {l}. Un cluster ne sert que le disque répliqué ; l\'autre nœud ne pourrait pas reprendre ces données. Supprimer ces objets (page Stockage) avant de créer ou de rejoindre un cluster.', { l: K._haLocal.join(', ') });
+        } },
 
         { title: 'Témoin', skip: (c) => !tem(c), lead: 'Ce kstore devient le témoin d\'un cluster actif / actif. Il répond aux deux nœuds sur son adresse de management (UDP 7796) ; il ne stocke aucune donnée du cluster.', render: (c) => {
           c._tjeton = h('textarea', { class: 'input mono', rows: 5, spellcheck: 'false' }, c.tjeton || '');
@@ -137,6 +148,7 @@
             if (!c.jeton) return 'Jeton d\'appairage requis.';
             c.j = lireJeton(c.jeton);
             if (!c.j) return 'Jeton d\'appairage illisible : recopiez-le en entier depuis le premier nœud.';
+            if (membres.length && c.j.mode && c.j.mode !== 'ap') return 'Agrégat : haute disponibilité actif / passif seulement (2 têtes, chacune avec ses membres).';
             if (c.j.mode === 'n3') {
               c.cluster_mode = 'n3'; c.cluster = c.j.cluster; c.nodes = c.j.nodes || []; c.prefix = String(c.j.prefix);
               c.vips = c.j.vips || {}; c.vip = c.vips.kha;
@@ -151,6 +163,7 @@
             return;
           }
           c.cluster_mode = c._cm.val();
+          if (!back && membres.length && c.cluster_mode !== 'ap') return 'Agrégat : haute disponibilité actif / passif seulement (2 têtes, chacune avec ses membres).';
           for (const k of ['cluster', 'node', 'peer', 'peer_host', 'node2', 'node3']) c[k] = c['_' + k].value.trim();
           if (n3(c)) {
             c.node = c._node3.value.trim();
@@ -348,7 +361,7 @@
             return h('div', { class: 'form' }, h('div', { class: 'field' }, h('span', { class: 'field-label' }, K.t('Disque {l} — données servies par ce nœud', { l: L3[i] })), c._disk),
               h('div', { class: 'field' }, h('span', { class: 'field-label' }, K.t('Disque copie de {l} — données de {n}', { l: L3[(i + 2) % 3], n: prev })), c._disk_b));
           }
-          if (!aa(c)) return c._disk;
+          if (!aa(c)) return membres.length ? h('div', { class: 'form' }, c._disk, noteAgregat()) : c._disk;
           c._disk_b = ch(c.disk_b || (libres[1] || libres[0]).byid);
           return h('div', { class: 'form' }, h('div', { class: 'field' }, h('span', { class: 'field-label' }, K.t('Disque {l} — données servies par {n}', { l: 'A', n: ro(c) ? c.peer : c.node })), c._disk),
             h('div', { class: 'field' }, h('span', { class: 'field-label' }, K.t('Disque {l} — données servies par {n}', { l: 'B', n: ro(c) ? c.node : c.peer })), c._disk_b));
@@ -389,7 +402,9 @@
             ['Adresses', mono(c.local_ip + ' (' + c.node + ') ↔ ' + c.peer_ip + ' (' + c.peer + ')')]]
             .concat(c.r_mode === 'ports' ? [['Ports', mono(c.r_ifaces.length > 1 ? 'bondrep = ' + c.r_ifaces.join(' + ') + ' (active-backup)' : c.r_ifaces[0])]] : []))),
           K.dsection('Disque de données', 'hard-drive', K.summary([[aa(c) ? 'Disque A, effacé puis répliqué' : 'Effacé puis répliqué', mono(c.disk)]]
-            .concat(aa(c) ? [['Disque B, effacé puis répliqué', mono(c.disk_b)]] : [])))) },
+            .concat(aa(c) ? [['Disque B, effacé puis répliqué', mono(c.disk_b)]] : [])
+            .concat(membres.map((m) => [K.t('LUN du membre {n}, effacée', { n: m.name }), mono(m.byid + ' — ' + K.bytes(m.size))]))
+            .concat(membres.length ? [['Capacité de cette copie', K.bytes(membres.reduce((a, m) => a + m.size, (libres.find((d) => d.byid === c.disk) || {}).size || 0))]] : [])))) },
     ];
     if (edit && edit.mode === 'n3') {
       const V = edit.vips || {}, pf = String(edit.prefix || sansPfx(V.kha || '').split('/')[1] || '24');
@@ -1051,7 +1066,8 @@
     async render(el) {
       const st = await K.get('/api/ha');
       if (!st.agent.enabled) {
-        const [disks, net, hote] = await Promise.all([K.get('/api/disks'), K.get('/api/network'), K.get('/api/host').catch(() => ({}))]);
+        const [disks, net, hote, agg] = await Promise.all([K.get('/api/disks'), K.get('/api/network'), K.get('/api/host').catch(() => ({})),
+          K.get('/api/agregat').catch(() => null)]);
         const w = st.agent.temoin;
         if (w) {
           // ce kstore est le témoin d'un cluster actif / actif : il ne stocke rien, il départage les deux nœuds
@@ -1066,10 +1082,12 @@
           K._haT = setTimeout(() => { if (K.cur === 'ha') K.refresh(); }, 5000);
           return;
         }
+        K._haLocal = st.agent.stockage_local || [];
         el.append(K.pageHead('Haute disponibilité', 'Deux nœuds kstore (actif / passif, ou actif / actif avec témoin) ou trois nœuds sans témoin, disques de données répliqués en synchrone.'),
           K.empty('split', 'Haute disponibilité non configurée',
-            'Actif / passif : le nœud actif sert NFS, SMB, iSCSI et NVMe/TCP sur l\'adresse IP du cluster (VIP), dans le réseau de stockage ; le passif garde une copie synchrone par le lien de réplication. Bascule automatique si l\'actif ne répond plus pendant 10 s ni sur la réplication ni sur le management ; mode maintenance pour les interventions.',
-            K.can('admin') ? K.btn('Configurer', () => setupWizard(disks, net.interfaces, null, null, hote.hostname), 'btn-primary', {}, 'settings') : null));
+            'Actif / passif : le nœud actif sert NFS, SMB, iSCSI et NVMe/TCP sur l\'adresse IP du cluster (VIP), dans le réseau de stockage ; le passif garde une copie synchrone par le lien de réplication. Bascule automatique si l\'actif ne répond plus pendant 5 s ni sur la réplication ni sur le management ; mode maintenance pour les interventions.',
+            K.can('admin') ? K.btn('Configurer', () => setupWizard(disks, net.interfaces, null, null, hote.hostname, agg), 'btn-primary', {}, 'settings') : null));
+        if (K._haLocal.length) el.append(K.note(K.t('Stockage local hors du disque répliqué : {l}. Un cluster ne sert que le disque répliqué ; l\'autre nœud ne pourrait pas reprendre ces données. Supprimer ces objets (page Stockage) avant de créer ou de rejoindre un cluster.', { l: K._haLocal.join(', ') }), 'warn'));
         el.append(schema());
         return;
       }

@@ -184,6 +184,57 @@ def _adresses() -> list[str]:
     return out
 
 
+# ============================================================================================== haute disponibilité
+# fichiers recopiés au pair (kstore.agent.ha._bundle) : nom → (chemin, mode) ; jetons d'appairage exclus (usage unique)
+FICHIERS_HA = {'id_ed25519': (KEY, 0o600), 'id_ed25519.pub': (KEY + '.pub', 0o644), 'cibles.json': (CIBLES, 0o600),
+               'sources.json': (SOURCES, 0o600), 'ssh_host_ed25519_key': (HOSTKEY, 0o600),
+               'ssh_host_ed25519_key.pub': (HOSTKEY + '.pub', 0o644)}
+
+
+def bundle() -> dict:
+    """Haute disponibilité (V1) : clé et cibles de la source, clé d'hôte et sources de la réception, pour le pair."""
+    return {n: read(p) for n, (p, _) in FICHIERS_HA.items() if os.path.exists(p)}
+
+
+def recevoir(b: dict):
+    """Pair haute disponibilité : copie conforme des fichiers de réplication du porteur de la configuration (même
+    identité SSH de source, mêmes cibles, même clé d'hôte de réception, mêmes sources autorisées)."""
+    change = False
+    for n, (p, mode) in FICHIERS_HA.items():
+        v = b.get(n)
+        if v is None:
+            if os.path.exists(p):
+                os.unlink(p)
+                change = True
+            continue
+        if not isinstance(v, str) or len(v) > 1_000_000:
+            raise PlanError(f'réplication : fichier {n} reçu invalide')
+        if read(p) != v:
+            os.makedirs(DIR, mode=0o755, exist_ok=True)
+            write_atomic(p, v, mode)
+            change = True
+    if change:
+        _ecrire_known(cibles())
+        _ecrire_auth(sources())
+        if unit_props(SERVICE_RECV).get('ActiveState') == 'active':
+            systemctl('restart', SERVICE_RECV, check=False)     # clé d'hôte relue
+        log('réplication : clé, cibles et sources reçues du pair haute disponibilité')
+
+
+def adresses_source() -> list[str]:
+    """Adresses depuis lesquelles cette source peut se connecter à une cible : en haute disponibilité, l'adresse de
+    management de chaque nœud du cluster (le nœud qui sert le volume réplique, il peut changer à une bascule)."""
+    from . import ha
+    c = ha.conf()
+    if not c:
+        return []
+    if ha.mode(c) == 'n3':
+        out = [n.get('mgmt_ip') for n in c.get('nodes') or []]
+    else:
+        out = [c.get('mgmt_ip'), c.get('peer_mgmt')]
+    return [str(ipaddress.ip_address(x)) for x in out if x]
+
+
 def jeton(desired: DesiredState) -> dict:
     """Jeton d'appairage à usage unique (1 h) : nom, adresses, port SSH dédié, empreinte TLS de l'API, secret."""
     if not desired.repl_recv:
@@ -217,8 +268,9 @@ def lire_jeton(j: str) -> dict:
     return d
 
 
-def accepter(secret: str, source: str, cle: str, ip: str) -> dict:
-    """Appelé par l'API de la cible (route non authentifiée, le jeton fait foi) : enregistre la source."""
+def accepter(secret: str, source: str, cle: str, ip: str, autres: list | None = None) -> dict:
+    """Appelé par l'API de la cible (route non authentifiée, le jeton fait foi) : enregistre la source. autres :
+    adresses supplémentaires de la source (cluster haute disponibilité : management des autres nœuds), 8 au plus."""
     if not re.fullmatch(r'[A-Za-z0-9_-]{20,64}', secret or ''):
         raise PlanError('jeton refusé')
     h = hashlib.sha256(secret.encode()).hexdigest()
@@ -233,11 +285,19 @@ def accepter(secret: str, source: str, cle: str, ip: str) -> dict:
     if not re.fullmatch(CLE_PUB, cle):
         raise PlanError('clé publique de la source : ssh-ed25519 attendue')
     ip = str(ipaddress.ip_address(ip))
+    if not isinstance(autres or [], list) or len(autres or []) > 8:
+        raise PlanError('adresses de la source : 8 au plus')
+    try:
+        ips = list(dict.fromkeys([ip] + [str(ipaddress.ip_address(str(x))) for x in autres or []]))
+    except ValueError:
+        raise PlanError('adresses de la source invalides') from None
     s = _json(SOURCES, {})
     s[source] = {'key': cle, 'ip': ip, 'since': int(time.time())}
+    if len(ips) > 1:
+        s[source]['ips'] = ips
     write_atomic(SOURCES, json.dumps(s, indent=1, sort_keys=True), 0o600)
     _ecrire_auth(s)
-    log(f'réplication : source {source} ({ip}) appairée')
+    log(f'réplication : source {source} ({", ".join(ips)}) appairée')
     return {'host_key': ' '.join((read(HOSTKEY + '.pub') or '').split()[:2]), 'name': socket.gethostname()}
 
 
@@ -256,8 +316,8 @@ def source_retirer(nom: str) -> dict:
 
 
 def _ecrire_auth(s: dict):
-    lignes = [f'restrict,from="{x["ip"]}",command="/usr/bin/sudo -n {SERVE} {n}" {x["key"]} kstore-repl:{n}'
-              for n, x in sorted(s.items())]
+    lignes = [f'restrict,from="{",".join(x.get("ips") or [x["ip"]])}",command="/usr/bin/sudo -n {SERVE} {n}" '
+              f'{x["key"]} kstore-repl:{n}' for n, x in sorted(s.items())]
     os.makedirs(DIR, mode=0o755, exist_ok=True)
     write_atomic(AUTH, '\n'.join(lignes) + ('\n' if lignes else ''), 0o644)
 

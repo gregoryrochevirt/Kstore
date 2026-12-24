@@ -39,16 +39,18 @@ Q = {
         'fr': ('Charger un fichier de configuration ?',
                'Un fichier kstore-config (créé avec l\'appli kstore-config ou exporté d\'un autre kstore) pré-remplit '
                'l\'installation. Support amovible : clé USB ou CD dont le volume s\'appelle KSTORE-CFG, fichier '
-               'kstore-config.yaml à la racine. URL : téléchargée une fois le réseau configuré (http).'),
+               'kstore-config.yaml à la racine, à insérer maintenant. URL : https (certificat vérifié) ou http, téléchargée après les questions du réseau de management.'),
         'en': ('Load a configuration file?',
                'A kstore-config file (created with the kstore-config application or exported from another kstore) '
                'prefills the installation. Removable media: USB key or CD whose volume is named KSTORE-CFG, file '
-               'kstore-config.yaml at its root. URL: downloaded once the network is configured (http).')},
-        ['none', 'media', 'url'], {'fr': ['Non, répondre aux questions', 'Support amovible (KSTORE-CFG)', 'URL (http)'],
-                                   'en': ['No, answer the questions', 'Removable media (KSTORE-CFG)', 'URL (http)']}, 'none'),
+               'kstore-config.yaml at its root, to insert now. URL: https (certificate verified) or http, downloaded after the management network questions.')},
+        ['none', 'media', 'url'], {'fr': ['Non, répondre aux questions', 'Support amovible (KSTORE-CFG)', 'URL (https)'],
+                                   'en': ['No, answer the questions', 'Removable media (KSTORE-CFG)', 'URL (https)']}, 'none'),
     'url': ('string', {
-        'fr': ('URL du fichier de configuration :', 'Exemple : http://192.0.2.10/kstore-config.yaml'),
-        'en': ('Configuration file URL:', 'Example: http://192.0.2.10/kstore-config.yaml')}, None, None, ''),
+        'fr': ('URL du fichier de configuration :', 'Exemple : https://deploiement.example.org/kstore-config.yaml '
+               '(certificat vérifié par les autorités publiques de Debian ; http:// accepté). Vide : retour.'),
+        'en': ('Configuration file URL:', 'Example: https://deploy.example.org/kstore-config.yaml (certificate '
+               'checked against the Debian public authorities; http:// accepted). Empty: back.')}, None, None, ''),
     'passphrase': ('password', {
         'fr': ('Phrase de passe des secrets du fichier :',
                'Le fichier contient des secrets chiffrés (TOTP, mots de passe…). Sans la phrase de passe, laissez vide : '

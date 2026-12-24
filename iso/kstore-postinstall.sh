@@ -77,13 +77,38 @@ UNIT
 fi
 
 # --- réseau : l'installateur configure ifupdown ; kstore gère le réseau par netplan (renderer networkd) comme avant.
-# NET : « dhcp » ou « adresse/préfixe,passerelle,dns [dns…] » ; NET_IFACE (carte choisie, sinon toutes les en*) et
-# NET_VLAN (VLAN de management) sont écrits par l'assistant de l'ISO (iso/setup/late.sh).
+# NET : « dhcp » ou « adresse/préfixe,passerelle,dns [dns…] » ; NET_IFACE (carte : nom ou adresse MAC) et NET_VLAN
+# (VLAN de management) : écrits par l'assistant de l'ISO (iso/setup/late.sh) ou par build-iso.sh --net-iface.
+# Une seule carte reçoit l'adresse (bug 5, 1.7.1 : une adresse fixe posée sur toutes les en* donnait la même IP à
+# chaque carte) : la carte donnée, sinon celle que l'installateur a configurée (/etc/network/interfaces de
+# l'installateur, recopié dans le système par base-installer), sinon la première en* (ordre naturel : ens33 avant
+# ens192). Seul le DHCP sans carte imposée garde toutes les en* (copie d'OVA dont la carte change de nom).
 install -d -m 0755 /etc/netplan
 IFACE="$(cat "$D/NET_IFACE" 2>/dev/null || true)"
 VLAN="$(cat "$D/NET_VLAN" 2>/dev/null || true)"
-if [ -n "$IFACE" ]; then CARTE="    $IFACE:"; else CARTE="    prem:
-      match: {name: \"en*\"}"; fi
+IMPOSEE=0; [ -n "$IFACE" ] && IMPOSEE=1
+if [[ "$IFACE" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]]; then   # adresse MAC → nom de la carte
+  MAC="$IFACE"; IFACE=""
+  for n in /sys/class/net/*; do
+    [ "$(cat "$n/address" 2>/dev/null)" = "$MAC" ] && { IFACE="${n##*/}"; break; }
+  done
+  [ -n "$IFACE" ] || echo "kstore : aucune carte d'adresse $MAC, carte de l'installateur utilisée" >&2
+fi
+if [ -z "$IFACE" ]; then
+  IFACE="$(sed -n 's/^iface \([^ ]*\) inet6\{0,1\} .*/\1/p' /etc/network/interfaces 2>/dev/null | grep -v '^lo$' | head -1 || true)"
+  IFACE="${IFACE%%.*}"   # VLAN de l'installateur (ens192.61) → carte
+fi
+if [ -z "$IFACE" ] && { [ "$NET" != dhcp ] || [ -n "$VLAN" ]; }; then
+  IFACE="$(ls /sys/class/net | grep -E '^en' | sort -V | head -1 || true)"
+fi
+[ -n "$IFACE" ] || [ "$NET" = dhcp ] || { echo "kstore : aucune carte Ethernet pour l'adresse $NET" >&2; exit 1; }
+if [ "$NET" = dhcp ] && [ "$IMPOSEE" = 0 ] && [ -z "$VLAN" ]; then
+  CARTE="    prem:
+      match: {name: \"en*\"}"
+else
+  CARTE="    $IFACE:"
+fi
+echo "kstore : réseau de management sur ${IFACE:-toutes les en*} ($NET${VLAN:+, VLAN $VLAN})"
 if [ "$NET" = dhcp ]; then
   ADR_YAML="dhcp4: true"
 else
@@ -106,7 +131,6 @@ $CARTE
 NP
 else
   # VLAN : la carte (nommée, obligatoire pour le lien du VLAN) sans adresse, l'adresse sur <carte>.<vlan>
-  [ -n "$IFACE" ] || IFACE="$(ls /sys/class/net | grep -E '^en' | head -1)"
   cat > /etc/netplan/01-installation.yaml <<NP
 # Réseau posé à l'installation (VLAN $VLAN) ; remplacé par 90-kstore.yaml au premier essai réseau de l'interface.
 network:
@@ -146,8 +170,17 @@ if [ -s "$D/MIROIR" ]; then
     cp -a /boot/efi/. /boot/efi2/
     umount /boot/efi2
     U="$(blkid -s UUID -o value "$P")"
-    echo "UUID=$U /boot/efi2 vfat umask=0077,nofail 0 1" >> /etc/fstab
+    echo "UUID=$U /boot/efi2 vfat umask=0077,nofail,x-systemd.device-timeout=10s 0 1" >> /etc/fstab
+    # /boot/efi (premier disque) aussi en « nofail » : sans lui, un premier disque en panne bloquait le démarrage en
+    # mode urgence (« Dependency failed for /boot/efi », constaté sur une VM de test le 2026-12-24)
+    sed -i -E 's|^(UUID=[^ ]+[[:space:]]+/boot/efi[[:space:]]+vfat[[:space:]]+)([^[:space:]]+)|\1\2,nofail,x-systemd.device-timeout=10s|' /etc/fstab
     efibootmgr -c -d "$M" -p 1 -L "kstore (miroir)" -l '\EFI\debian\shimx64.efi' || true
+    # GRUB de Debian 13 ne connaît qu'une partition EFI (grub-efi n'a pas de question install_devices) : après
+    # chaque opération apt (mise à jour de shim, de grub ou du noyau), la copie du second disque est remise à jour
+    cat > /etc/apt/apt.conf.d/90kstore-efi-miroir <<'APT'
+// kstore : partition EFI du second disque du miroir RAID 1 (/boot/efi2) = copie de /boot/efi après chaque opération apt
+DPkg::Post-Invoke { "if mountpoint -q /boot/efi && mountpoint -q /boot/efi2; then cp -a /boot/efi/. /boot/efi2/; fi"; };
+APT
   else
     grub-install "$M"
   fi

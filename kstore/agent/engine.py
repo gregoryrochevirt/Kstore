@@ -18,7 +18,7 @@ import traceback
 from ..schema import DesiredState
 from . import alertes, block, ha, identity, maintenance, network, repl, s3, shares, storage, system
 from .plan import PlanError, Unit, plan_hash, sort_units
-from .sysrun import log, read, write_atomic
+from .sysrun import log, read, run, write_atomic
 
 APPLIED = '/var/lib/kstore-agent/applied.json'
 LOCK = threading.Lock()
@@ -75,6 +75,8 @@ def plan(desired: DesiredState, secrets: dict | None = None) -> dict:
     _prerequis(desired)
     if ha.multi():
         ha.verifier_aa(desired)
+    if ha.enabled():
+        ha.verifier_ajout_local(desired, applied())
     units = build_plan(desired, secrets)
     return {'hash': plan_hash(units), 'units': [u.as_dict() for u in units],
             'irreversible': [u.title for u in units if not u.reversible],
@@ -95,6 +97,8 @@ def apply(desired: DesiredState, expected_hash: str, confirm: list[str], secrets
                         '(elle est recopiée ici automatiquement)')
     if ha.multi() and not interne:
         ha.verifier_aa(desired)
+    if ha.enabled() and not interne:
+        ha.verifier_ajout_local(desired, applied())
     with LOCK:
         units = build_plan(desired, secrets)
         h = plan_hash(units)
@@ -190,6 +194,11 @@ def startup():
         network.resume()
     except Exception as e:
         log(f'reprise réseau : {e}')
+    try:        # délai court d'attente des volumes HA et d'agrégat au prochain démarrage (installations d'avant le 2026-12-24)
+        if storage.delais_ha():
+            run(['systemctl', 'daemon-reload'], check=False)
+    except Exception as e:
+        log(f'délai des volumes HA / agrégat : {e}')
     try:
         # agrégation : sessions iSCSI des membres et groupes activés avant la ressource DRBD (usage ha) ou les montages
         from . import agregat
@@ -216,8 +225,9 @@ def startup():
 
 def _heal_block():
     """Au démarrage, la restauration LIO/nvmet peut sauter un LUN dont le volume est encore en cours d'activation
-    (« device already in use ») : une fois la restauration terminée, les unités iSCSI/NVMe de l'état appliqué sont
-    rejouées si elles ne correspondent pas à la réalité."""
+    (« device already in use »), et les cibles d'un agrégat ne sont pas dans la configuration enregistrée (voir
+    block.sauvegarde_lio) : une fois la restauration terminée, les unités iSCSI/NVMe de l'état appliqué sont rejouées
+    si elles ne correspondent pas à la réalité."""
     from .sysrun import run as _run
     for _ in range(120):
         etat = _run(['systemctl', 'is-active', 'rtslib-fb-targetctl.service', 'kstore-nvmet.service'], check=False,
@@ -226,14 +236,34 @@ def _heal_block():
             break
         time.sleep(1)
     _run(['udevadm', 'settle', '--timeout=60'], check=False, quiet=True)
+    retablir_blocs('démarrage')
+    try:        # configuration LIO enregistrée avant le 2026-12-24 : chemins stables, cibles d'agrégat différées
+        from .block import RTS_SAVE, differes, sauvegarde_lio
+        brut = read(RTS_SAVE)
+        if brut:
+            d = applied()
+            neuf = json.dumps(sauvegarde_lio(json.loads(brut), d, differes(d)), indent=2)
+            if json.loads(neuf) != json.loads(brut):
+                write_atomic(RTS_SAVE, neuf, 0o600)
+                print('démarrage : configuration LIO enregistrée corrigée (chemins stables, cibles d\'agrégat '
+                      'différées)', flush=True)
+    except Exception as e:
+        print(f'démarrage : configuration LIO enregistrée : {e}', flush=True)
+
+
+def retablir_blocs(quand: str):
+    """Unités iSCSI/NVMe de l'état appliqué rejouées si elles ne correspondent pas à la réalité (démarrage, retour
+    d'un membre d'agrégat)."""
+    if ha.role() == 'passive':
+        return
     with LOCK:
         try:
             for u in build_plan(applied(), {}):
                 if u.domain in ('iscsi', 'nvme'):
-                    print(f'démarrage : écart {u.domain} rétabli ({u.title})', flush=True)
+                    print(f'{quand} : écart {u.domain} rétabli ({u.title})', flush=True)
                     u.do()
         except Exception as e:
-            print(f'démarrage : rétablissement iSCSI/NVMe impossible : {e}', flush=True)
+            print(f'{quand} : rétablissement iSCSI/NVMe impossible : {e}', flush=True)
 
 
 def dump_json(o) -> str:

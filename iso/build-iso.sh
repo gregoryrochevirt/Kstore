@@ -4,7 +4,7 @@
 #
 # Usage : iso/build-iso.sh --profile kstore|testad --out <iso> [--deb <kstore.deb>] [--ssh-key <fichier.pub>]
 #                          [--password-hash <hash sha512>] [--hostname <nom>] [--net ip/cidr,passerelle,dns]
-#                          [--auto] [--config <kstore-config.yaml> [--config-pass <fichier>]] [--kstore-config <binaire>]
+#                          [--net-iface <carte|adresse MAC>] [--auto] [--config <kstore-config.yaml> [--config-pass <fichier>]] [--kstore-config <binaire>]
 #
 # Profil « kstore » : deux entrées de démarrage.
 # - « Installer kstore (assistant) », par défaut : assistant interactif (iso/setup/) — langue, clavier, fuseau,
@@ -12,7 +12,10 @@
 #   mot de passe admin, fichier de configuration facultatif (CD : --config, ou clé USB / CD de volume KSTORE-CFG),
 #   récapitulatif. Un fichier complet (nom d'hôte, réseau, compte admin) installe sans aucune question.
 # - « Installer kstore (automatique) » : le profil automatique d'origine (valeurs de --hostname/--net/--password-hash,
-#   aucune question) ; entrée par défaut avec --auto (construction de l'OVA, tests).
+#   aucune question) ; entrée par défaut avec --auto (construction de l'OVA, tests). Le réseau (--net, sinon DHCP)
+#   est posé sur UNE carte : --net-iface (nom « ens192 » ou adresse MAC « 00:50:56:aa:bb:cc »), sinon la carte que
+#   l'installateur a utilisée (netcfg : première carte avec un lien). Sans --net ni --net-iface : DHCP sur toutes les
+#   cartes en* (copies d'OVA dont la carte change de nom).
 # Le binaire statique kstore-config (tools/kstore-config, cible musl) est embarqué dans /kstore/ : il lit et valide le
 # fichier de configuration dans l'installateur (mêmes règles que kstore) et calcule le hash du mot de passe admin.
 #
@@ -35,7 +38,7 @@ ISO_NOM="debian-${DEBIAN_VER}-amd64-netinst.iso"
 URLS="https://cdimage.debian.org/debian-cd/${DEBIAN_VER}/amd64/iso-cd https://cdimage.debian.org/cdimage/archive/${DEBIAN_VER}/amd64/iso-cd"
 CACHE="${KSTORE_BUILD_DIR:-$RACINE/build}/iso"
 
-PROFIL="" ; RESEAU="" ; SORTIE="" ; DEB="" ; CLE="" ; HASH="" ; NOM="" ; AUTO=0 ; CONFIG="" ; CONFIG_PASS="" ; KCBIN=""
+PROFIL="" ; RESEAU="" ; CARTE="" ; SORTIE="" ; DEB="" ; CLE="" ; HASH="" ; NOM="" ; AUTO=0 ; CONFIG="" ; CONFIG_PASS="" ; KCBIN=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) PROFIL="$2"; shift 2 ;;
@@ -45,6 +48,7 @@ while [ $# -gt 0 ]; do
     --password-hash) HASH="$2"; shift 2 ;;
     --hostname) NOM="$2"; shift 2 ;;
     --net) RESEAU="$2"; shift 2 ;;   # « ip/cidr,passerelle,dns » (sinon DHCP)
+    --net-iface) CARTE="$2"; shift 2 ;;   # carte de management : nom ou adresse MAC (sinon celle de l'installateur)
     --auto) AUTO=1; shift ;;
     --config) CONFIG="$2"; shift 2 ;;
     --config-pass) CONFIG_PASS="$2"; shift 2 ;;
@@ -56,6 +60,10 @@ case "$PROFIL" in kstore|testad) ;; *) echo "--profile kstore|testad requis" >&2
 [ -n "$SORTIE" ] || { echo "--out requis" >&2; exit 2; }
 [ -z "$NOM" ] && NOM=$([ "$PROFIL" = kstore ] && echo kstore || echo testad)
 [[ "$NOM" =~ ^[a-z][a-z0-9-]{0,14}$ ]] || { echo "hostname invalide (minuscules, 15 car. max)" >&2; exit 2; }
+# nom de carte (règle IFNAME de kstore/configfile.py) ou adresse MAC en minuscules, deux-points (format de netcfg)
+CARTE="${CARTE,,}"
+[ -z "$CARTE" ] || [[ "$CARTE" =~ ^[a-z][a-z0-9.]{1,14}$ ]] || [[ "$CARTE" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] \
+  || { echo "--net-iface : nom de carte (ens192) ou adresse MAC (00:50:56:aa:bb:cc) attendu" >&2; exit 2; }
 command -v xorriso >/dev/null || { echo "xorriso absent" >&2; exit 1; }
 [ "$PROFIL" = testad ] && AUTO=1
 if [ "$PROFIL" = kstore ]; then
@@ -94,9 +102,9 @@ if [ -n "$CLE" ]; then
   tr -d '\n' < "$CLE" > "$TRAVAIL/kstore/authorized_keys"; echo >> "$TRAVAIL/kstore/authorized_keys"
 fi
 
-python3 - "$ICI/preseed.cfg.in" "$TRAVAIL/preseed.cfg" "$TRAVAIL/kstore/NET" "$NOM" "$HASH" "$RESEAU" <<'PY'
+python3 - "$ICI/preseed.cfg.in" "$TRAVAIL/preseed.cfg" "$TRAVAIL/kstore/NET" "$NOM" "$HASH" "$RESEAU" "$CARTE" <<'PY'
 import ipaddress, re, sys
-src, dst, netf, nom, hsh, reseau = sys.argv[1:7]
+src, dst, netf, nom, hsh, reseau, carte = sys.argv[1:8]
 if any(c in hsh for c in '\n\r '):
     sys.exit('hash de mot de passe invalide')
 t = open(src, encoding='utf-8').read()
@@ -115,11 +123,15 @@ if reseau:
 else:
     net = 'd-i netcfg/dhcp_timeout string 60'
     open(netf, 'w').write('dhcp\n')
+# netcfg accepte un nom de carte ou une adresse MAC (aa:bb:cc:dd:ee:ff, netcfg-common.c : netcfg_get_interface)
+t = t.replace('@@IFACE@@', carte or 'auto')
 t = t.replace('@@NETCFG@@', net).replace('@@HOSTNAME@@', nom).replace('@@PASSWORD_HASH@@', hsh)
 assert not re.search(r'@@[A-Z_]+@@', t), 'gabarit incomplet'
 open(dst, 'w', encoding='utf-8').write(t)
 PY
 
+# carte de management du profil automatique (postinstall.sh) ; l'assistant écrit la sienne (late.sh)
+[ -n "$CARTE" ] && printf '%s\n' "$CARTE" > "$TRAVAIL/kstore/NET_IFACE"
 if [ -n "$DEB" ]; then
   cp "$DEB" "$TRAVAIL/kstore/"
 fi

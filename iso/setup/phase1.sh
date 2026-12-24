@@ -44,6 +44,86 @@ ask() {
 }
 erreur() { db_subst $L/error MSG "$1"; db_fset $L/error seen false; db_input critical $L/error || true; db_go || true; }
 
+# --- questions du réseau de management (carte, DHCP / IP fixe, VLAN, adresse, passerelle, DNS)
+pose_reseau() {
+  IFACE=""; MODE=""; ADRP=""; GW=""; DNS=""; VLAN=""
+  # cartes : « nom — adresse MAC — câble branché / débranché » (lien lu après mise en service de la carte)
+  CARTES=""; N=0; SEULE=""
+  for n in /sys/class/net/*; do n=${n##*/}
+    case "$n" in lo|sit*|tun*|wl*|dummy*) continue ;; esac
+    ip link set "$n" up 2>/dev/null
+    N=$((N + 1)); SEULE=$n
+  done
+  [ $N -gt 1 ] && sleep 3   # négociation du lien
+  for n in /sys/class/net/*; do n=${n##*/}
+    case "$n" in lo|sit*|tun*|wl*|dummy*) continue ;; esac
+    if [ "$(cat /sys/class/net/$n/carrier 2>/dev/null)" = 1 ]; then
+      LIEN=$([ "$LANGUE" = fr ] && echo "câble branché" || echo "link up")
+    else LIEN=$([ "$LANGUE" = fr ] && echo "pas de lien" || echo "no link"); fi
+    CARTES="$CARTES${CARTES:+, }$n — $(cat /sys/class/net/$n/address) — $LIEN"
+  done
+  if [ $N -gt 1 ]; then
+    db_subst $L/net_iface CHOIX "$CARTES"; ask $L/net_iface; IFACE=${RET%% *}
+  else
+    IFACE=$SEULE
+  fi
+  ask $L/net_mode; MODE=$RET
+  while :; do ask $L/net_vlan; if m=$($KC installer-check vlan "$RET" 2>&1); then VLAN=$RET; break; else erreur "$m"; fi; done
+  if [ "$MODE" = static ]; then
+    while :; do ask $L/net_address; if m=$($KC installer-check address "$RET" 2>&1); then ADRP=$RET; break; else erreur "$m"; fi; done
+    while :; do ask $L/net_gateway; if m=$($KC installer-check gateway "$RET" "$ADRP" 2>&1); then GW=$RET; break; else erreur "$m"; fi; done
+    db_set $L/net_dns "$GW"
+    while :; do ask $L/net_dns; if m=$($KC installer-check dns "$RET" 2>&1) && [ -n "$RET" ]; then DNS=$RET; break; else erreur "${m:-DNS ?}"; fi; done
+  fi
+  rep NET_DEMANDE 1
+}
+
+# --- réseau provisoire de l'installateur (téléchargement du fichier par URL), retiré avant netcfg
+reseau_up() {
+  DEV=$IFACE
+  ip link set "$IFACE" up 2>>$D/journal
+  if [ -n "$VLAN" ]; then
+    modprobe -q 8021q 2>>$D/journal
+    ip link add link "$IFACE" name "$IFACE.$VLAN" type vlan id "$VLAN" 2>>$D/journal; DEV=$IFACE.$VLAN
+    ip link set "$DEV" up 2>>$D/journal
+  fi
+  if [ "$MODE" = static ]; then
+    ip addr add "$ADRP" dev "$DEV" 2>>$D/journal
+    [ -n "$GW" ] && ip route add default via "$GW" dev "$DEV" 2>>$D/journal
+    : > /etc/resolv.conf; for s in $DNS; do echo "nameserver $s" >> /etc/resolv.conf; done
+  else
+    udhcpc -i "$DEV" -n -q -t 6 -T 3 >>$D/journal 2>&1
+  fi
+}
+reseau_down() {
+  ip -4 addr flush dev "$DEV" 2>>$D/journal
+  [ "$DEV" != "$IFACE" ] && ip link del "$DEV" 2>>$D/journal
+  rm -f /etc/resolv.conf /var/lib/udhcp/udhcpc.leases
+}
+
+# --- fichier par URL (https vérifié par les autorités de ca-certificates-udeb, ou http) : GNU wget de l'installateur
+# (wget-udeb, +https/openssl). Renvoie 0 si le fichier est valide.
+par_url() {
+  reseau_up
+  while :; do
+    ask $L/url; U=$RET
+    [ -z "$U" ] && { reseau_down; return 1; }
+    case "$U" in
+      https://*|http://*) ;;
+      *) erreur "$([ "$LANGUE" = fr ] && echo "URL en https:// (ou http://) attendue : $U" || echo "https:// (or http://) URL expected: $U")"; continue ;;
+    esac
+    rm -f $D/config.yaml
+    if wget -q -T 20 -t 2 -O $D/config.yaml "$U" 2>>$D/journal && [ -s $D/config.yaml ] \
+       && [ "$(wc -c < $D/config.yaml)" -le 4194304 ]; then
+      SRC="$U"
+      if charge; then reseau_down; return 0; fi
+      erreur "$SRC : $KS_ERRORS"
+    else
+      erreur "$([ "$LANGUE" = fr ] && echo "Téléchargement impossible : $U (réseau, nom, certificat ?)" || echo "Download failed: $U (network, name, certificate?)")"
+    fi
+  done
+}
+
 # --- fichier de configuration : embarqué dans l'ISO (build-iso.sh --config), sinon support KSTORE-CFG
 CFG="" ; SRC=""
 cherche_media() {
@@ -128,6 +208,29 @@ DISPO=${CLAVIER%%(*}; VARIANTE=""; case "$CLAVIER" in *"("*) VARIANTE=${CLAVIER#
 if ckbcomp -layout "$DISPO" ${VARIANTE:+-variant "$VARIANTE"} > $D/clavier.km 2>>$D/journal && [ "$(wc -l < $D/clavier.km)" -gt 10 ]; then
   loadkeys $D/clavier.km >/dev/null 2>>$D/journal || true
 fi
+# --- pas de fichier trouvé : en charger un (support inséré maintenant, ou URL) ou répondre aux questions
+while [ $UTILISE = 0 ] && [ $COMPLET = 0 ]; do
+  ask $L/source
+  case "$RET" in
+    media)
+      modprobe usb-storage 2>/dev/null; modprobe uas 2>/dev/null; modprobe vfat 2>/dev/null; modprobe isofs 2>/dev/null
+      udevadm settle --timeout=10 >/dev/null 2>&1; sleep 2
+      if cherche_media && charge; then UTILISE=1
+      elif [ -n "$SRC" ]; then erreur "$SRC : $KS_ERRORS"; SRC=""
+      else erreur "$([ "$LANGUE" = fr ] && echo "Aucun volume KSTORE-CFG avec kstore-config.yaml." || echo "No KSTORE-CFG volume with kstore-config.yaml.")"; fi ;;
+    url)
+      [ "${NET_DEMANDE:-0}" = 1 ] || pose_reseau
+      par_url && UTILISE=1 ;;
+    *) break ;;
+  esac
+done
+# fichier chargé ici : il répond aux questions suivantes (fuseau, nom, compte admin, disques) ; langue, clavier et
+# réseau déjà répondus gardent la réponse donnée (late.sh les reporte dans le fichier final)
+if [ $UTILISE = 1 ]; then
+  rep UTILISE 1
+else
+  rm -f $D/config.yaml $D/config.pass $D/env
+fi
 FUSEAU=$KS_TZ
 while [ -z "$FUSEAU" ]; do
   if [ $COMPLET = 1 ]; then FUSEAU=Europe/Paris; break; fi
@@ -136,38 +239,10 @@ while [ -z "$FUSEAU" ]; do
 done
 rep FUSEAU "$FUSEAU"
 
-# --- réseau de management
-IFACE=$KS_NET_IFACE; MODE=$KS_NET_MODE; ADRP=$KS_NET_CIDR; GW=$KS_NET_GW; DNS=$KS_NET_DNS; VLAN=$KS_NET_VLAN
-if [ -z "$MODE" ]; then
-  # cartes : « nom — adresse MAC — câble branché / débranché » (lien lu après mise en service de la carte)
-  CARTES=""; N=0; SEULE=""
-  for n in /sys/class/net/*; do n=${n##*/}
-    case "$n" in lo|sit*|tun*|wl*|dummy*) continue ;; esac
-    ip link set "$n" up 2>/dev/null
-    N=$((N + 1)); SEULE=$n
-  done
-  [ $N -gt 1 ] && sleep 3   # négociation du lien
-  for n in /sys/class/net/*; do n=${n##*/}
-    case "$n" in lo|sit*|tun*|wl*|dummy*) continue ;; esac
-    if [ "$(cat /sys/class/net/$n/carrier 2>/dev/null)" = 1 ]; then
-      LIEN=$([ "$LANGUE" = fr ] && echo "câble branché" || echo "link up")
-    else LIEN=$([ "$LANGUE" = fr ] && echo "pas de lien" || echo "no link"); fi
-    CARTES="$CARTES${CARTES:+, }$n — $(cat /sys/class/net/$n/address) — $LIEN"
-  done
-  if [ $N -gt 1 ]; then
-    db_subst $L/net_iface CHOIX "$CARTES"; ask $L/net_iface; IFACE=${RET%% *}
-  else
-    IFACE=$SEULE
-  fi
-  ask $L/net_mode; MODE=$RET
-  while :; do ask $L/net_vlan; if m=$($KC installer-check vlan "$RET" 2>&1); then VLAN=$RET; break; else erreur "$m"; fi; done
-  if [ "$MODE" = static ]; then
-    while :; do ask $L/net_address; if m=$($KC installer-check address "$RET" 2>&1); then ADRP=$RET; break; else erreur "$m"; fi; done
-    while :; do ask $L/net_gateway; if m=$($KC installer-check gateway "$RET" "$ADRP" 2>&1); then GW=$RET; break; else erreur "$m"; fi; done
-    db_set $L/net_dns "$GW"
-    while :; do ask $L/net_dns; if m=$($KC installer-check dns "$RET" 2>&1) && [ -n "$RET" ]; then DNS=$RET; break; else erreur "${m:-DNS ?}"; fi; done
-  fi
-  rep NET_DEMANDE 1
+# --- réseau de management (questions ; aussi avant le téléchargement d'un fichier par URL)
+if [ "${NET_DEMANDE:-0}" != 1 ]; then   # (déjà posées si le fichier vient d'une URL)
+  IFACE=$KS_NET_IFACE; MODE=$KS_NET_MODE; ADRP=$KS_NET_CIDR; GW=$KS_NET_GW; DNS=$KS_NET_DNS; VLAN=$KS_NET_VLAN
+  [ -n "$MODE" ] || pose_reseau
 fi
 rep IFACE "$IFACE"; rep MODE "$MODE"; rep ADRP "$ADRP"; rep GW "$GW"; rep DNS "$DNS"; rep VLAN "$VLAN"
 
@@ -219,6 +294,8 @@ PAYS=$([ "$LANGUE" = fr ] && echo FR || echo US)
   echo "d-i keyboard-configuration/xkb-keymap select $CLAVIER"
   echo "d-i time/zone string $FUSEAU"
   echo "d-i netcfg/choose_interface select ${IFACE:-auto}"
+  # réseau du système installé écrit par postinstall.sh (une carte) : rien de l'installateur (00-installer-config.yaml)
+  echo "d-i netcfg/target_network_config select loopback"
   echo "d-i netcfg/get_hostname string $NOM"
   echo "d-i netcfg/hostname string $NOM"
   echo "d-i netcfg/get_domain string"

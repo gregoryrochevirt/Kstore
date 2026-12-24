@@ -1,5 +1,8 @@
 {
 "exact": {
+"aucun disque avec autotest SMART (disque virtuel, carte SD ou NVMe sans autotest)": "no disk with SMART self-test (virtual disk, SD card or NVMe without self-test)",
+"volume démonté puis remonté (quelques secondes)": "volume unmounted then remounted (a few seconds)",
+"RAID md « linear » (JBOD) impossible : le noyau Debian 13 n'a pas cette personnalité (CONFIG_MD_LINEAR désactivé) ; pour un JBOD, choisir « JBOD » : groupe LVM étalé, pool ZFS sans redondance ou mergerfs": "mdadm \"linear\" RAID (JBOD) impossible: the Debian 13 kernel lacks this personality (CONFIG_MD_LINEAR disabled); for a JBOD, choose \"JBOD\": spanned LVM group, non-redundant ZFS pool or mergerfs",
 "% alloué": "% allocated",
 "% de lectures servies par le cache": "% of reads served by the cache",
 "(Computers)": "(Computers)",
@@ -92,7 +95,8 @@
 "Actif / actif : la configuration (volumes, partages, cibles) se modifie sur le nœud qui sert les données A ({n}) ; ce nœud applique ensuite sa part (données B) en quelques secondes.": "Active / active: configuration (volumes, shares, targets) is edited on the node serving data A ({n}); this node then applies its part (data B) within seconds.",
 "Actif / actif avec témoin": "Active / active with witness",
 "Actif / passif": "Active / passive",
-"Actif / passif : le nœud actif sert NFS, SMB, iSCSI et NVMe/TCP sur l'adresse IP du cluster (VIP), dans le réseau de stockage ; le passif garde une copie synchrone par le lien de réplication. Bascule automatique si l'actif ne répond plus pendant 10 s ni sur la réplication ni sur le management ; mode maintenance pour les interventions.": "Active / passive: the active node serves NFS, SMB, iSCSI and NVMe/TCP on the cluster IP address (VIP), in the storage network; the passive node keeps a synchronous copy over the replication link. Automatic failover if the active node does not answer for 10 s on either replication or management; maintenance mode for interventions.",
+"Actif / passif : le nœud actif sert NFS, SMB, iSCSI et NVMe/TCP sur l'adresse IP du cluster (VIP), dans le réseau de stockage ; le passif garde une copie synchrone par le lien de réplication. Bascule automatique si l'actif ne répond plus pendant 5 s ni sur la réplication ni sur le management ; mode maintenance pour les interventions.": "Active / passive: the active node serves NFS, SMB, iSCSI and NVMe/TCP on the cluster IP address (VIP), in the storage network; the passive node keeps a synchronous copy over the replication link. Automatic failover if the active node does not answer for 5 s on either replication or management; maintenance mode for interventions.",
+"Actif / passif seulement ; l'autre tête apporte sa propre capacité.": "Active / passive only; the other head brings its own capacity.",
 "Actif pour A et B": "Active for A and B",
 "Actif pour {l}": "Active for {l}",
 "Actifs": "Active",
@@ -170,11 +174,14 @@
 "Afficher le jeton": "Show the token",
 "Agrandir": "Grow",
 "Agrandir (disques plus gros)…": "Expand (bigger disks)…",
+"Agrandir le disque répliqué": "Grow the replicated disk",
 "Agrandir le pool fin de": "Grow thin pool",
 "Agrandissement à chaud, sans démontage.": "Online grow, no unmount.",
 "Agrégat": "Aggregate",
 "Agrégat : copie locale détachée, rattachement automatique dès que les membres répondent": "Aggregate: local copy detached, automatic reattach as soon as the members respond",
+"Agrégat : haute disponibilité actif / passif seulement (2 têtes, chacune avec ses membres).": "Aggregate: active / passive high availability only (2 heads, each with its members).",
 "Agrégat : l'autre tête a perdu sa copie (membre de son agrégat injoignable) — plus de redondance, données servies par ce nœud seul": "Aggregate: the other head lost its copy (a member of its aggregate is unreachable) — no redundancy, data served by this node alone",
+"Agrégat : {n} ajoutée(s) au disque choisi": "Aggregate: {n} added to the chosen disk",
 "Agrégat de plusieurs cartes : secours (active-backup) ou LACP.": "Aggregate of several NICs: failover (active-backup) or LACP.",
 "Agrégation": "Aggregation",
 "Agrégation de débit ; le commutateur doit être configuré en LACP.": "Bandwidth aggregation; the switch must be configured for LACP.",
@@ -375,6 +382,7 @@
 "Cache SSD de": "SSD cache of",
 "Cache SSD en lecture (L2ARC)": "SSD read cache (L2ARC)",
 "Capacité": "Capacity",
+"Capacité de cette copie": "Capacity of this copy",
 "Capacité utile après": "Usable capacity after",
 "Caractéristiques": "Properties",
 "Carte (système)": "Board (system)",
@@ -401,8 +409,9 @@
 "Certificat (PEM, chaîne complète)": "Certificate (PEM, full chain)",
 "Certificat : alerter quand il expire dans moins de (jours)": "Certificate: alert when it expires in less than (days)",
 "Certificat HTTPS": "HTTPS certificate",
-"Certificat autosigné régénéré ; l'API redémarre.": "Self-signed certificate regenerated; the API is restarting.",
-"Certificat installé.": "Certificate installed.",
+"Certificat autosigné régénéré et en service ; la page se recharge.": "Self-signed certificate regenerated and in use; the page reloads.",
+"Certificat installé et en service ; la page se recharge.": "Certificate installed and in use; the page reloads.",
+"Certificat en place ; l'API redémarre, la page se recharge.": "Certificate in place; the API restarts, the page reloads.",
 "Cet usage demande un pool ZFS.": "This usage requires a ZFS pool.",
 "Cette machine n'est pas un QNAP TS-x59 Pro / Pro+ : rien n'est piloté.": "This machine is not a QNAP TS-x59 Pro / Pro+: nothing is controlled.",
 "Chacun ne voit que les dossiers auxquels il a accès.": "Users only see the folders they can access.",
@@ -463,6 +472,7 @@
 "Clients autorisés": "Allowed clients",
 "Cluster": "Cluster",
 "Cluster HA": "HA cluster",
+"Cluster HA actif / passif déjà en place : en usage HA, les LUN agrandissent à chaud la copie locale du disque répliqué (faire de même sur l'autre tête).": "Active / passive HA cluster already in place: in HA use, the LUNs grow the local copy of the replicated disk online (do the same on the other head).",
 "Cluster arrêté : ce nœud ne sert plus rien et peut être éteint. Ses copies sont les plus récentes : au redémarrage, « Remettre le cluster en service » ici d'abord.": "Cluster shut down: this node serves nothing and can be powered off. Its copies are the most recent: after restarting, “Put the cluster back in service” here first.",
 "Cluster de stockage kstore : deux serveurs, une adresse unique": "kstore storage cluster: two servers, one address",
 "Cluster de stockage kstore actif / actif : deux serveurs, deux adresses, un témoin": "kstore active / active storage cluster: two servers, two addresses, a witness",
@@ -547,7 +557,7 @@
 "Contrôle SMART réussi": "SMART check passed",
 "Contrôle total": "Full control",
 "Contrôles": "Checks",
-"Contrôles : correspondance clé/certificat, validité ; l'API redémarre ensuite.": "Checks: key/certificate match, validity; the API restarts afterwards.",
+"Contrôles : correspondance clé/certificat, validité ; le certificat est pris en compte sans redémarrer l'API.": "Checks: key/certificate match, validity; the certificate is applied without restarting the API.",
 "Contrôles DNS, CLDAP et heure…": "Checking DNS, CLDAP and time…",
 "Contrôles préalables": "Prechecks",
 "Contrôleur": "Controller",
@@ -564,6 +574,10 @@
 "Copie en temps réel": "Real-time copy",
 "Copie en temps réel ({cs})": "Real-time copy ({cs})",
 "Copie figée pendant la maintenance": "Copy frozen during maintenance",
+"Copie locale ({l}) plus grande que le disque répliqué ({d}) : une fois les deux têtes agrandies, « Agrandir le disque répliqué ».": "Local copy ({l}) larger than the replicated disk ({d}): once both heads have grown, “Grow the replicated disk”.",
+"Copie locale agrandie ({l}) ; le disque répliqué ({d}) grandira quand l'autre tête aura ajouté son membre.": "Local copy grown ({l}); the replicated disk ({d}) will grow once the other head has added its member.",
+"Copie locale agrandie ({l}) ; réplication coupée ({c}) : une fois les deux copies agrandies et la réplication reprise, bouton « Agrandir le disque répliqué ».": "Local copy grown ({l}); replication cut ({c}): once both copies are grown and replication is back, use “Grow the replicated disk”.",
+"Copie locale agrandie ({l}), mais : {e}": "Local copy grown ({l}), but: {e}",
 "Copie reçue ({k})": "Received copy ({k})",
 "Copie {d}": "Copy {d}",
 "Copie à jour": "Copy up to date",
@@ -658,6 +672,9 @@
 "Disque effacé : {d}": "Disk erased: {d}",
 "Disque effacé.": "Disk wiped.",
 "Disque entier ·": "Whole disk ·",
+"Disque répliqué": "Replicated disk",
+"Disque répliqué : {a} → {b}": "Replicated disk: {a} → {b}",
+"Disque répliqué agrandi : {a} → {b}": "Replicated disk grown: {a} → {b}",
 "Disque répliqué d'un cluster HA (2 agrégats)": "Replicated disk of an HA cluster (2 aggregates)",
 "Disque répliqué haute disponibilité": "HA replicated disk",
 "Disque répliqué haute disponibilité — données": "HA replicated disk — data",
@@ -996,6 +1013,10 @@
 "LUN": "LUN",
 "LUN (volumes bloc)": "LUN (block volumes)",
 "LUN bloc": "Block LUN",
+"LUN de membre": "member LUN",
+"LUN de membres": "member LUNs",
+"LUN du membre {n}, effacée": "LUN of member {n}, erased",
+"LUN déjà dans le disque répliqué": "LUN already in the replicated disk",
 "LVM / zvol : taille du volume ; dataset ZFS : quota (facultatif, 0 = aucun)": "LVM / zvol: volume size; ZFS dataset: quota (optional, 0 = none)",
 "LVM fin": "thin LVM",
 "La cible est ajoutée aux changements en attente. Les secrets saisis sont transmis au moteur à cette étape, jamais stockés par l'interface.": "The target is added to pending changes. Entered secrets are sent to the engine at this step, never stored by the UI.",
@@ -1058,7 +1079,9 @@
 "Lecture seule": "Read-only",
 "Lecture seule sous /srv/kstore/.repl/{s}/{v}/.zfs/snapshot/": "Read-only under /srv/kstore/.repl/{s}/{v}/.zfs/snapshot/",
 "Les 6 chiffres affichés par l'application d'authentification.": "The 6 digits shown by the authenticator app.",
+"Les LUN agrandissent à chaud la copie locale du disque répliqué ; le disque répliqué prend la taille de la plus petite des deux copies : ajouter aussi un membre à l'autre tête.": "The LUNs grow the local copy of the replicated disk online; the replicated disk takes the size of the smaller of the two copies: add a member to the other head too.",
 "Les LUN des membres complètent le disque répliqué de la haute disponibilité. Deux têtes (chacune avec ses membres) forment un cluster actif / passif sur une IP flottante ; la perte d'un nœud, tête ou membre, est couverte par l'autre agrégat.": "The members' LUNs extend the high-availability replicated disk. Two heads (each with its members) form an active / passive cluster on a floating IP; the loss of one node, head or member, is covered by the other aggregate.",
+"Les LUN sont ajoutées à chaud à la copie locale du disque répliqué. Le disque répliqué prend la taille de la plus petite des deux copies : ajouter aussi un membre à l'autre tête.": "The LUNs are added online to the local copy of the replicated disk. The replicated disk takes the size of the smaller of the two copies: add a member to the other head too.",
 "Les adresses A et B doivent être différentes.": "Addresses A and B must be different.",
 "Les adresses A, B et C doivent être différentes.": "Addresses A, B and C must be different.",
 "Les adresses de réplication des deux nœuds et l'adresse IP du cluster doivent être différentes.": "Both nodes' replication addresses and the cluster IP address must be different.",
@@ -1694,6 +1717,7 @@
 "Sous-état": "Sub-state",
 "Squash": "Squash",
 "Stockage": "Storage",
+"Stockage objet S3": "S3 object storage",
 "Stockage objet S3 non configuré": "S3 object storage not configured",
 "Suivant": "Next",
 "Suivre la mise à jour en cours": "Follow the running update",
@@ -1977,6 +2001,7 @@
 "adresses de réplication, de management et du stockage : toutes différentes": "replication, management and storage addresses: all different",
 "adresses du remplaçant : déjà utilisées dans le cluster": "replacement addresses: already used in the cluster",
 "agrégat (sans redondance)": "stripe (no redundancy)",
+"agrégat : haute disponibilité actif / passif seulement": "aggregate: active / passive high availability only",
 "agrégats": "aggregates",
 "agrégats sains": "healthy aggregates",
 "ajouté(s)": "added",
@@ -1989,6 +2014,7 @@
 "annulé": "cancelled",
 "annulé par l'utilisateur": "canceled by the user",
 "application manuelle requise": "manual apply required",
+"appliquer le plan sur le nœud actif (PV agrandi)": "apply the plan on the active node (PV grown)",
 "appliqué": "applied",
 "appliqué par essai : à confirmer dans les 120 s (page Réseau), sinon retour arrière automatique": "applied as a trial: confirm within 120 s (Network page), otherwise automatic rollback",
 "appliqué par le plan habituel (aperçu, noms à saisir pour les opérations destructives)": "applied through the usual plan (preview, names to type for destructive operations)",
@@ -2252,6 +2278,7 @@
 "export NFS": "NFS export",
 "exports NFS": "NFS exports",
 "exporté": "exported",
+"servi": "served",
 "expéditeur": "sender",
 "ext4 ne se réduit que hors ligne.": "ext4 only shrinks offline.",
 "ext4 · NFS/SMB, réductible hors ligne.": "ext4 · NFS/SMB, can shrink offline.",
@@ -2288,6 +2315,7 @@
 "haute disponibilité : joindre le domaine depuis le nœud qui porte la configuration (nœud actif ; en actif / actif, celui qui sert A)": "high availability: join the domain from the node holding the configuration (active node; in active / active, the one serving A)",
 "haute disponibilité : le cluster a quitté le domaine (pair) ; retour en mode local": "high availability: the cluster left the domain (peer); back to local mode",
 "haute disponibilité : quitter le domaine depuis le nœud qui porte la configuration": "high availability: leave the domain from the node holding the configuration",
+"haute disponibilité actif / passif non configurée": "active / passive high availability not configured",
 "haute disponibilité déjà configurée : la modifier depuis la page HA": "high availability already configured: change it from the HA page",
 "haute disponibilité déjà configurée sur ce nœud": "high availability already configured on this node",
 "haute disponibilité non configurée": "high availability not configured",
@@ -2866,6 +2894,7 @@
 "{c} {ip} : configurée sur aucune interface.": "{c} {ip}: not configured on any interface.",
 "{c} {ip} : configurée sur aucune interface. Ajoutez-la d'abord sur l'interface de réplication (page Réseau), ou choisissez « Ports dédiés ».": "{c} {ip}: not configured on any interface. Add it first on the replication interface (Network page), or choose “Dedicated ports”.",
 "{c} · IP {v} · copie locale {d} · {r}": "{c} · IP {v} · local copy {d} · {r}",
+"{d} (copie locale {l})": "{d} (local copy {l})",
 "{h} est le nœud 1 : c'est lui qui crée le cluster.": "{h} is node 1: it is the one that creates the cluster.",
 "{i} : lien coupé": "{i}: link down",
 "{i} coupé": "{i} down",
@@ -2896,6 +2925,7 @@
 "{p} problème(s), {e} e-mail(s) envoyé(s).": "{p} problem(s), {e} e-mail(s) sent.",
 "{s} : échec — {e}": "{s}: failed — {e}",
 "{x} et {y} servent chacun leurs données : A ({va}) → {a}, B ({vb}) → {b}. Chaque écriture est copiée sur l'autre nœud avant d'être confirmée ; le témoin {t} voit les deux.": "{x} and {y} each serve their data: A ({va}) → {a}, B ({vb}) → {b}. Every write is copied to the other node before being acknowledged; witness {t} sees both.",
+"« drbdadm resize » : le disque répliqué prend la taille de la plus petite des deux copies, la nouvelle zone est synchronisée de l'actif vers le passif ; sur le nœud actif, le PV est agrandi.": "“drbdadm resize”: the replicated disk takes the size of the smaller of the two copies, the new area is synchronised from the active to the passive node; on the active node, the PV is grown.",
 "« réseau via passerelle [metric n] », séparées par des virgules ; ex. 10.98.0.0/24 via 10.99.0.254 metric 50": "\"network via gateway [metric n]\", comma-separated; e.g. 10.98.0.0/24 via 10.99.0.254 metric 50",
 "· aucune redondance": "· no redundancy",
 "· déduplication": "· deduplication",
@@ -2988,7 +3018,8 @@
 "— rejoint le cluster, devient passif": "— joins the cluster, becomes passive",
 "— rejoint le cluster, servira les données B": "— joins the cluster, will serve data B",
 "— restent sur": "— stays on",
-"— servies par": "— served by"
+"— servies par": "— served by",
+"Stockage local hors du disque répliqué : {l}. Un cluster ne sert que le disque répliqué ; l'autre nœud ne pourrait pas reprendre ces données. Supprimer ces objets (page Stockage) avant de créer ou de rejoindre un cluster.": "Local storage outside the replicated disk: {l}. A cluster only serves the replicated disk; the other node could not take over this data. Delete these objects (Storage page) before creating or joining a cluster."
 },
 "patterns": [
 [
@@ -3954,6 +3985,38 @@
 [
 "aucune adresse IPv4 sur (\\S+)",
 "no IPv4 address on {1}"
+],
+[
+"actif / actif : passerelle S3 sur toutes les adresses \\(0\\.0\\.0\\.0\\) — chaque bucket est servi par l'adresse de la ressource qui porte son volume",
+"active / active: S3 gateway on all addresses (0.0.0.0) — each bucket is served on the address of the resource that holds its volume"
+],
+[
+"adresses de la source : 8 au plus",
+"source addresses: 8 at most"
+],
+[
+"adresses de la source invalides",
+"invalid source addresses"
+],
+[
+"adresses de la source : liste attendue",
+"source addresses: list expected"
+],
+[
+"réplication : fichier (\\S+) reçu invalide",
+"replication: invalid file {1} received"
+],
+[
+"instance NFS (\\S+) arrêtée",
+"NFS instance {1} stopped"
+],
+[
+"instance NFS (\\S+) encore active sans export",
+"NFS instance {1} still running without exports"
+],
+[
+"export (\\S+) absent de l'instance NFS (\\S+) après application",
+"export {1} missing from NFS instance {2} after applying"
 ],
 [
 "compte (.+), membre de sudo",
@@ -5176,6 +5239,22 @@
 "link cut again,"
 ],
 [
+"reprise de (.+) incomplète sur ce nœud \\(configuration non appliquée, voir le journal d'audit\\) : rendue au partenaire après (\\d+) essais ; maintenance levée, ce nœud ne sert pas (.+)",
+"takeover of {1} incomplete on this node (configuration not applied, see the audit log): handed back to the partner after {2} attempts; maintenance lifted, this node does not serve {3}"
+],
+[
+"reprise de (.+) incomplète \\(configuration non appliquée, adresse non posée\\) : essai (\\d+) / (\\d+)",
+"takeover of {1} incomplete (configuration not applied, address not set): attempt {2} / {3}"
+],
+[
+"reprise de (.+) incomplète sur ce nœud \\(configuration non appliquée, adresse non posée, voir le journal d'audit\\) ; maintenance levée",
+"takeover of {1} incomplete on this node (configuration not applied, address not set, see the audit log); maintenance lifted"
+],
+[
+"(.+) pas revenues sur ce nœud \\(voir les événements\\) ; maintenance levée",
+"{1} not back on this node (see the events); maintenance lifted"
+],
+[
 "DRBD refuse de reconnecter (\\S+) \\(StandAlone : split-brain \\?\\) ; réplication arrêtée, nœud toujours en maintenance",
 "DRBD refuses to reconnect {1} (StandAlone: split-brain?); replication stopped, node still in maintenance"
 ],
@@ -5198,6 +5277,38 @@
 [
 "générations DRBD de (\\S+) illisibles : réplication laissée coupée",
 "DRBD generations of {1} unreadable: replication left cut"
+],
+[
+"Montage de (\\S+) : quotas utilisateur",
+"Mount of {1}: user quotas"
+],
+[
+"volume (\\S+) : quotas utilisateur XFS inactifs \\(volume occupé, remontage avec uquota impossible\\) ; ils seront actifs après redémarrage du serveur",
+"volume {1}: XFS user quotas inactive (volume busy, remount with uquota impossible); they will be active after the server restarts"
+],
+[
+"copie locale (\\S+) : agrandissement refusé tant qu'elle n'est pas à jour",
+"local copy {1}: growth refused until it is up to date"
+],
+[
+"réplication (\\S+) : « Connected » exigé pour agrandir à chaud",
+"replication {1}: “Connected” required to grow online"
+],
+[
+"copie de ce nœud trop petite : (\\S+) Gio pour (\\S+) Gio sur (\\S+) \\(DRBD refuserait la connexion\\) ; ajouter un membre à cette tête \\(page Agrégation\\) ou choisir un disque plus grand\\. Rien n'a été effacé\\.",
+"this node's copy is too small: {1} GiB for {2} GiB on {3} (DRBD would refuse the connection); add a member to this head (Aggregation page) or choose a larger disk. Nothing was erased."
+],
+[
+"stockage local hors du disque répliqué : (.+) — un cluster ne sert que le disque répliqué, l'autre nœud ne pourrait pas reprendre ; supprimer ces objets \\(page Stockage\\) avant de créer le cluster\\. Rien n'a été modifié\\.",
+"local storage outside the replicated disk: {1} — a cluster only serves the replicated disk, the other node could not take over; delete these objects (Storage page) before creating the cluster. Nothing was changed."
+],
+[
+"stockage local hors du disque répliqué : (.+) — un cluster ne sert que le disque répliqué, l'autre nœud ne pourrait pas reprendre ; supprimer ces objets \\(page Stockage\\) avant de rejoindre le cluster\\. Rien n'a été modifié\\.",
+"local storage outside the replicated disk: {1} — a cluster only serves the replicated disk, the other node could not take over; delete these objects (Storage page) before joining the cluster. Nothing was changed."
+],
+[
+"stockage local hors du disque répliqué : (.+) — un cluster ne sert que le disque répliqué, l'autre nœud ne pourrait pas reprendre",
+"local storage outside the replicated disk: {1} — a cluster only serves the replicated disk, the other node could not take over"
 ]
 ]
 }

@@ -371,6 +371,15 @@ def nft_conf(fw: dict | None) -> str:
     return '\n'.join(l.replace('     tcp', '    tcp').replace('     udp', '    udp') for l in L) + '\n'
 
 
+def fw_courant() -> dict | None:
+    """Pare-feu kstore enregistré et appliqué (None : inactif ou jamais enregistré)."""
+    cfg = json.loads(read(NET_CONFIG, 'null') or 'null')
+    if not cfg or not os.path.exists(NFT_FILE):
+        return None
+    fw = validate(cfg)['firewall']
+    return fw if fw and fw['enabled'] else None
+
+
 def fw_refresh():
     """Régénère le pare-feu depuis la configuration réseau enregistrée (après l'activation de la haute disponibilité)."""
     cfg = json.loads(read(NET_CONFIG, 'null') or 'null')
@@ -467,6 +476,7 @@ def _appliquer_ha(cfg: dict, quoi: str, nom: str, actor: str, nouvelles: list[st
             write_atomic(NETPLAN_FILE, yaml, 0o600)
             if c['firewall']:
                 write_atomic(NFT_FILE, nft, 0o600)
+            dhcp = _dhcp_adresses()
             run(['netplan', 'apply'], timeout=120)
             _fw_apply()
             for _ in range(20):
@@ -475,6 +485,7 @@ def _appliquer_ha(cfg: dict, quoi: str, nom: str, actor: str, nouvelles: list[st
                 time.sleep(0.5)
             else:
                 raise PlanError(f'{quoi} {nom} non créé par netplan')
+            _attendre_dhcp(dhcp)
         except Exception:
             for f in glob.glob(f'{NETPLAN_DIR}/*.yaml'):
                 os.unlink(f)
@@ -491,6 +502,42 @@ def _appliquer_ha(cfg: dict, quoi: str, nom: str, actor: str, nouvelles: list[st
         if os.path.isdir('/etc/cloud/cloud.cfg.d'):
             write_atomic('/etc/cloud/cloud.cfg.d/99-kstore-network.cfg', 'network: {config: disabled}\n')
     return nom
+
+
+ATTENTE_DHCP = 30      # s
+
+
+def _dhcp_adresses() -> dict[str, str]:
+    """Interfaces qui ont une adresse IPv4 obtenue par DHCP (dynamique), et cette adresse."""
+    p = run(['ip', '-j', '-4', 'addr', 'show'], check=False, quiet=True)
+    out = {}
+    try:
+        for i in json.loads(p.stdout or '[]'):
+            for a in i.get('addr_info', []):
+                if a.get('dynamic') and i.get('ifname') not in out:
+                    out[i['ifname']] = a['local']
+    except (ValueError, KeyError):
+        pass
+    return out
+
+
+def _attendre_dhcp(avant: dict[str, str], attente: float = ATTENTE_DHCP):
+    """Bug 1 (2026-12-23) : après « netplan apply », systemd-networkd redemande le bail des interfaces en DHCP ; leur
+    adresse manque quelques secondes (création du cluster refusée : « aucune adresse IPv4 sur ens33 »). On attend
+    qu'elles aient de nouveau une adresse IPv4 (attente s au plus ; journal si une adresse a changé ou manque)."""
+    fin = time.monotonic() + attente
+    while avant:
+        apres = _dhcp_adresses()
+        manque = [i for i in avant if i not in apres]
+        if not manque:
+            for i, a in avant.items():
+                if apres[i] != a:
+                    log(f'réseau : {i} a reçu une autre adresse DHCP ({a} → {apres[i]})')
+            return
+        if time.monotonic() >= fin:
+            log(f'réseau : pas de bail DHCP repris sur {", ".join(manque)} après {attente:.0f} s')
+            return
+        time.sleep(0.5)
 
 
 BOND_REP = 'bondrep'
@@ -541,6 +588,24 @@ def replication_ha(ifaces: list, address: str, actor: str) -> str:
     return _appliquer_ha(cfg, quoi, nom, actor, [BOND_REP] if nom == BOND_REP and not anciens else [])
 
 
+def stockage_ha(iface: str, actor: str) -> str | None:
+    """Haute disponibilité : interface de stockage (porte l'IP du cluster) absente du réseau de kstore → ajoutée sans
+    adresse (rôle storage) pour que sa liaison soit montée, maintenant et après chaque redémarrage. Sans cela (fichier
+    de configuration ne décrivant que le management), l'IP du cluster était posée sur une carte éteinte (1.7.1, lot J,
+    constaté sur une VM de test). Interface déjà décrite (adresse, bond, VLAN) : rien n'est changé."""
+    if not IFNAME.match(str(iface)) or not os.path.isdir(f'/sys/class/net/{iface}') \
+            or os.path.isdir(f'/sys/class/net/{iface}/bonding') or not os.path.exists(f'/sys/class/net/{iface}/device'):
+        return None
+    cfg = config_courante()
+    noms = {x.get('name') for k in ('ethernets', 'bonds', 'vlans', 'bridges') for x in cfg.get(k) or []}
+    membres = {m for k in ('bonds', 'bridges') for x in cfg.get(k) or [] for m in x.get('interfaces') or []}
+    if iface in noms or iface in membres:
+        return None
+    cfg['ethernets'] = list(cfg.get('ethernets') or []) + [{'name': iface, 'role': 'storage', 'dhcp4': False,
+                                                              'addresses': []}]
+    return _appliquer_ha(cfg, 'interface de stockage', iface, actor, [])
+
+
 def _web_bind() -> str:
     for l in (read(API_ENV, '') or '').splitlines():
         if l.startswith('KSTORE_BIND='):
@@ -553,6 +618,11 @@ def _fw_apply():
         run(['nft', '-f', NFT_FILE])
     else:
         run(['nft', 'delete', 'table', 'inet', 'kstore'], check=False)
+    try:        # instances NFS des ressources haute disponibilité : mêmes règles NFS (kstore/nfsinst.py)
+        from . import shares
+        shares.nfs_fw_refresh()
+    except Exception as e:
+        log(f'pare-feu des instances NFS : {e}')
 
 
 def try_(cfg: dict, timeout: int, actor: str) -> dict:

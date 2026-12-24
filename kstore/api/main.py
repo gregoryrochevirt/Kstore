@@ -719,17 +719,28 @@ def agregat_membres(request: Request, body: dict = Body(...), u: User = Depends(
     a = actor(u)
 
     def fn(log):
-        out = []
+        out, agr = [], None
         for j in jetons:
             r = agent.call('agg.member_add', {'jeton': j.strip(), 'usage': use}, a, on_log=log, timeout=600)
             out.append(r['member'])
-        return {'members': out}
+            agr = r.get('agrandi') or agr        # agrégat déjà en HA : agrandissement à chaud du disque répliqué
+        return {'members': out, 'agrandi': agr}
 
     def done(j):
         db.audit(a, ip(request), 'agregat.membres', use, {'members': [m.get('name') for m in
                                                                      ((j.get('result') or {}).get('members') or [])]},
                  result=j['state'])
     return {'job': agent.job('agg.member_add', a, fn, done)}
+
+
+@app.post('/api/agregat/redimensionner')
+def agregat_redimensionner(request: Request, body: dict = Body(default={}), u: User = Depends(need('admin'))):
+    """Agrégat en HA : « drbdadm resize » une fois les deux copies agrandies (réplication reconnectée), pvresize sur
+    l'actif. TOTP (ré-authentification) : opération sur le disque répliqué."""
+    auth.require_reauth(u, body.get('totp'))
+    r = agent.http('agg.resize', {}, actor(u))
+    db.audit(actor(u), ip(request), 'agregat.redimensionner', str(r.get('drbd_apres')))
+    return r
 
 
 @app.post('/api/agregat/membres/retirer')
@@ -904,8 +915,12 @@ def repl_appairer(request: Request, body: dict = Body(...)):
     if len(t) >= 10:
         raise HTTPException(429, 'trop de tentatives')
     _APPAIRAGES[a] = t + [now]
+    autres = body.get('autres') or []
+    if not isinstance(autres, list):
+        raise HTTPException(400, 'adresses de la source : liste attendue')
     r = agent.http('repl.accepter', {'secret': str(body.get('secret', ''))[:64], 'source': str(body.get('source', ''))[:63],
-                                     'key': str(body.get('key', ''))[:200], 'ip': a})
+                                     'key': str(body.get('key', ''))[:200], 'ip': a,
+                                     'autres': [str(x)[:64] for x in autres[:8]]})
     db.audit(f'source {str(body.get("source", ""))[:63]}', a, 'repl.appairage', 'accepté')
     return r
 
@@ -959,11 +974,14 @@ def repl_cible_ajout(request: Request, body: dict = Body(...), u: User = Depends
     if not adresses:
         raise HTTPException(400, 'adresse de la cible : à saisir (le jeton n\'en contient pas)')
     cle = agent.http('repl.pubkey', {}, actor(u))
+    # haute disponibilité (V1, 1.7.1) : la cible autorise aussi les autres nœuds du cluster (celui qui sert le volume
+    # réplique, il change à une bascule)
+    autres = agent.http('repl.adresses_source')
     erreurs = []
     for adr in adresses[:8]:
         try:
             r = _https_epingle(adr, j['f'], '/api/repl/appairer',
-                               {'secret': j['s'], 'source': socket.gethostname(), 'key': cle})
+                               {'secret': j['s'], 'source': socket.gethostname(), 'key': cle, 'autres': autres})
         except HTTPException as e:
             erreurs.append(str(e.detail))
             continue
@@ -1157,18 +1175,55 @@ def tls(u: User = Depends(need('reader'))):
 
 
 @app.post('/api/tls')
-def tls_install(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
-    agent.http('tls.install', {'cert': str(body.get('cert', '')), 'key': str(body.get('key', ''))}, actor(u))
-    db.audit(actor(u), ip(request), 'tls.install', '')
-    return {'ok': True, 'restart': 'l\'API redémarre dans 2 s avec le nouveau certificat'}
+async def tls_install(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Pose le certificat (moteur root) puis le recharge à chaud dans le contexte TLS d'uvicorn : pas de redémarrage,
+    les connexions ouvertes (onglets) gardent l'ancien certificat, les nouvelles reçoivent le nouveau (bug 2, 1.7.1)."""
+    await run_in_threadpool(agent.http, 'tls.install', {'cert': str(body.get('cert', '')), 'key': str(body.get('key', ''))},
+                            actor(u))
+    await run_in_threadpool(db.audit, actor(u), ip(request), 'tls.install', '')
+    return _tls_appliquer()
 
 
 @app.post('/api/tls/selfsigned')
-def tls_self(request: Request, u: User = Depends(need('admin'))):
-    agent.http('tls.selfsigned', {'force': True}, actor(u))
-    agent.http('service.action', {'unit': 'kstore-api.service', 'action': 'restart'}, actor(u))
-    db.audit(actor(u), ip(request), 'tls.selfsigned', '')
-    return {'ok': True}
+async def tls_self(request: Request, u: User = Depends(need('admin'))):
+    """Régénère l'autosigné et le recharge à chaud ; la réponse part toujours (bug 3, 1.7.1 : l'ancien code
+    redémarrait kstore-api depuis la requête elle-même, connexion coupée sans réponse)."""
+    await run_in_threadpool(agent.http, 'tls.selfsigned', {'force': True}, actor(u))
+    await run_in_threadpool(db.audit, actor(u), ip(request), 'tls.selfsigned', '')
+    return _tls_appliquer()
+
+
+TLS_CERT, TLS_KEY = '/etc/kstore/tls/cert.pem', '/etc/kstore/tls/key.pem'
+_tls_ctx: dict = {}            # contexte TLS du serveur uvicorn (rempli par run())
+
+
+def tls_recharger(certfile: str = TLS_CERT, keyfile: str = TLS_KEY) -> bool:
+    """Recharge le certificat dans le contexte TLS vivant (SSLContext.load_cert_chain, doc Python ssl) : chaque
+    nouvelle poignée de main l'utilise, sans redémarrer. La paire est d'abord chargée dans un contexte neuf : un
+    fichier illisible ou incohérent ne touche pas le contexte en service. Appelé dans la boucle d'événements
+    (fonctions async) : aucune poignée de main en cours de création pendant le changement. Faux si uvicorn n'a pas
+    été lancé par run() (tests)."""
+    import ssl
+    ctx = _tls_ctx.get('ssl')
+    if ctx is None:
+        return False
+    essai = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    essai.load_cert_chain(certfile, keyfile)
+    ctx.load_cert_chain(certfile, keyfile)
+    return True
+
+
+def _tls_appliquer() -> JSONResponse:
+    try:
+        if tls_recharger():
+            return JSONResponse({'ok': True, 'reloaded': True,
+                                 'message': 'certificat en service ; les nouvelles connexions le reçoivent'})
+    except (OSError, ValueError) as e:            # ssl.SSLError est un OSError
+        print(f'kstore-api : rechargement TLS impossible ({e}) : redémarrage après la réponse', flush=True)
+    # repli : redémarrage différé par le moteur (systemd-run, hors de ce processus), après l'envoi de la réponse
+    return JSONResponse({'ok': True, 'reloaded': False, 'message': 'l\'API redémarre dans 2 s avec le nouveau certificat'},
+                        background=BackgroundTask(agent.http, 'service.action',
+                                                  {'unit': 'kstore-api.service', 'action': 'restart'}, 'tls'))
 
 
 # ============================================================================================== mises à jour
@@ -1582,9 +1637,13 @@ def _agent_err(request: Request, exc: agent.AgentError):
 
 
 def run():
+    """uvicorn avec un contexte TLS gardé (rechargement à chaud du certificat, tls_recharger) et un arrêt borné :
+    au redémarrage (mise à jour, adresse d'écoute), les connexions gardées ouvertes par les navigateurs ne retiennent
+    plus l'arrêt jusqu'au SIGKILL de systemd (90 s, bug 2) : 5 s au plus (timeout_graceful_shutdown, uvicorn ≥ 0.20)."""
     import uvicorn
-    uvicorn.run(app, host=os.environ.get('KSTORE_BIND', '0.0.0.0'), port=int(os.environ.get('KSTORE_PORT', '443')),
-                ssl_keyfile='/etc/kstore/tls/key.pem', ssl_certfile='/etc/kstore/tls/cert.pem',
-                proxy_headers=False, server_header=False, log_level='info')
-
-
+    config = uvicorn.Config(app, host=os.environ.get('KSTORE_BIND', '0.0.0.0'), port=int(os.environ.get('KSTORE_PORT', '443')),
+                            ssl_keyfile=TLS_KEY, ssl_certfile=TLS_CERT, proxy_headers=False, server_header=False,
+                            log_level='info', timeout_graceful_shutdown=5)
+    config.load()
+    _tls_ctx['ssl'] = config.ssl
+    uvicorn.Server(config).run()

@@ -68,6 +68,7 @@ def observe() -> dict:
 
 def plan(desired: DesiredState, secrets: dict[str, str]) -> list[Unit]:
     obs = observe()
+    pdb = None
     units: list[Unit] = []
     for g in desired.groups:
         o = obs['groups'].get(g.name)
@@ -92,13 +93,23 @@ def plan(desired: DesiredState, secrets: dict[str, str]) -> list[Unit]:
                 raise PlanError(f'UID {u.uid} déjà utilisé')
             except KeyError:
                 pass
-            if u.smb and not pw:
+            # haute disponibilité : le nœud passif reçoit passdb.tdb de l'actif (ha.recevoir / ha.store_state) mais
+            # pas /etc/passwd ; à sa promotion, le compte Unix d'un utilisateur SMB manque alors que son mot de passe
+            # SMB est déjà là. Avant (constaté le 2026-12-24 aux lots L et M de la 1.7.1) : « mot de passe SMB requis à
+            # la création », bascule en échec dès qu'un utilisateur SMB local existait. Le compte Unix est créé,
+            # l'entrée passdb gardée (base Samba lue une seule fois, au premier compte à créer).
+            if pdb is None:
+                pdb = _passdb()
+            garde_pdb = u.smb and not pw and u.name in pdb
+            if u.smb and not pw and not garde_pdb:
                 raise PlanError(f'utilisateur {u.name} : mot de passe SMB requis à la création')
             steps = [Step('user.add', u.name, '—', f'uid {u.uid}' + (f', groupes {", ".join(u.groups)}' if u.groups else ''))]
-            if u.smb:
+            if garde_pdb:
+                steps.append(Step('smb.passdb.keep', u.name, 'passdb (reçu du pair)', 'gardé'))
+            elif u.smb:
                 steps.append(Step('smb.passdb.add', u.name, '—', 'mot de passe SMB'))
 
-            def do(u=u, prim=prim, pw=pw):
+            def do(u=u, prim=prim, pw=pw, garde_pdb=garde_pdb):
                 fault('identity')
                 argv = ['useradd', '-u', str(u.uid), '-M', '-d', '/nonexistent', '-s', '/usr/sbin/nologin',
                         '-c', u.comment or u.name]
@@ -111,12 +122,14 @@ def plan(desired: DesiredState, secrets: dict[str, str]) -> list[Unit]:
                 run(argv + [u.name])
                 run(['usermod', '-L', u.name])
                 if u.smb:
-                    run(['smbpasswd', '-a', '-s', u.name], input=f'{pw}\n{pw}\n', secrets=(pw,))
+                    if not garde_pdb:
+                        run(['smbpasswd', '-a', '-s', u.name], input=f'{pw}\n{pw}\n', secrets=(pw,))
                     if u.disabled:
                         run(['smbpasswd', '-d', u.name])
 
-            def undo(u=u):
-                run(['smbpasswd', '-x', u.name], check=False)
+            def undo(u=u, garde_pdb=garde_pdb):
+                if not garde_pdb:       # entrée reçue du nœud actif : gardée
+                    run(['smbpasswd', '-x', u.name], check=False)
                 run(['userdel', u.name], check=False)
                 try:
                     g = grp.getgrnam(u.name)

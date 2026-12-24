@@ -31,7 +31,7 @@ def test_fichier_drbd():
     t = ha._res_text(C, 'secret')
     assert 'protocol C' in t and 'cram-hmac-alg sha256' in t and 'after-sb-2pri disconnect' in t
     assert 'address 10.0.20.31:7789' in t and 'address 10.0.20.32:7789' in t
-    assert 'disk /dev/kha-cl-test/drbd' in t and 'minor 10' in t and 'ping-int 3' in t
+    assert 'disk /dev/kha-cl-test/drbd' in t and 'minor 10' in t and 'ping-int 2' in t
 
 
 def test_pv_drbd_accepte():

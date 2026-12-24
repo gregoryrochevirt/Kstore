@@ -59,13 +59,27 @@ def _byids(v: list[str]) -> list[str]:
     return v
 
 
+MD_LINEAR_REFUS = ('RAID md « linear » (JBOD) impossible : le noyau Debian 13 n\'a pas cette personnalité '
+                   '(CONFIG_MD_LINEAR désactivé) ; pour un JBOD, choisir « JBOD » : groupe LVM étalé, pool ZFS sans '
+                   'redondance ou mergerfs')
+
+
 class RaidArray(M):
     name: str = Field(pattern=NOM)
-    # pas de « linear » (JBOD md) : personnalité absente du noyau Debian 13 (CONFIG_MD_LINEAR non activé, vérifié
-    # 2026-12-23) ; un JBOD se fait en LVM étalé, ZFS sans redondance ou mergerfs
+    # pas de « linear » (JBOD md) : retiré du noyau Linux 6.8 (commit 849d18e27be9), réintroduit en 6.14 et rétroporté
+    # en 6.12.14 (127186cfb184), mais laissé désactivé par Debian 13 (« # CONFIG_MD_LINEAR is not set » dans
+    # /boot/config-6.12.122+deb13-amd64, pas de linear.ko ; bogue Debian #1110878 fermé « wontfix ») ; un JBOD se fait
+    # en LVM étalé, ZFS sans redondance ou mergerfs
     level: Literal['0', '1', '5', '6', '10']
     disks: list[str] = Field(min_length=2, max_length=32)
     spares: list[str] = Field(default_factory=list, max_length=8)    # disques de secours (reconstruction automatique)
+
+    @field_validator('level', mode='before')
+    @classmethod
+    def _pas_linear(cls, v):
+        if str(v).lower() in ('linear', 'jbod', '-1'):
+            raise ValueError(MD_LINEAR_REFUS)
+        return v
 
     @field_validator('disks', 'spares')
     @classmethod

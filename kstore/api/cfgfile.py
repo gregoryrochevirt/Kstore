@@ -7,6 +7,8 @@ call(op, args, timeout) fournie par l'appelant (client de l'API ou de kstore-ctl
 """
 from __future__ import annotations
 
+import re
+
 import socket
 import time
 from typing import Callable
@@ -128,9 +130,25 @@ def export(call: Call, desired: dict, passphrase: str | None) -> str:
 
 
 # ============================================================================================== aperçu
+def _ordre_naturel(nom: str) -> list:
+    """ens33 avant ens192 (ordre de sort -V, celui de postinstall.sh) et non l'ordre alphabétique."""
+    return [int(x) if x.isdigit() else x for x in re.split(r'(\d+)', nom)]
+
+
 def _mgmt_iface(call: Call) -> str:
+    """Carte du réseau de management simple sans « interface » : celle qui porte la route par défaut (posée par
+    l'installation), sinon la première carte Ethernet adressée, sinon la première carte Ethernet (ordre naturel)."""
     o = call('net.observe')
-    eth = sorted(i['name'] for i in o.get('interfaces') or [] if i.get('kind') == 'ethernet')
+    ifs = o.get('interfaces') or []
+    eth = sorted((i['name'] for i in ifs if i.get('kind') == 'ethernet'), key=_ordre_naturel)
+    for r in o.get('routes') or []:
+        if r.get('to') == 'default' and r.get('dev'):
+            base = r['dev'].split('.')[0]
+            if base in eth:
+                return base
+    for n in eth:
+        if any(':' not in a for i in ifs if i.get('name') == n for a in i.get('addresses') or []):
+            return n
     return eth[0] if eth else 'ens192'
 
 

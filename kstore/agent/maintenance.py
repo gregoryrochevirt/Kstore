@@ -503,11 +503,23 @@ def _smart_info(dev: str) -> dict:
         return {}
 
 
+SMART_DEMARRAGE_S = 120     # délai pendant lequel un test SMART lancé mais pas encore vu « en cours » est attendu
+
+
 def smart_test_state(j: dict) -> dict:
     """Test SMART : en cours / dernier résultat (ATA : ata_smart_data.self_test + ata_smart_self_test_log ;
     NVMe : nvme_self_test_log)."""
-    if j.get('smart_support', {}).get('available') is False or (
+    # clés JSON vérifiées dans les sources de smartmontools 7.4 (Debian 13) le 2026-12-24 : ataprint.cpp
+    # (ata_smart_data.capabilities.self_tests_supported, ata_smart_data.self_test.status{value,string,passed,
+    # remaining_percent}, ata_smart_self_test_log.standard.table[]{type,status{value,string,passed},lifetime_hours}) et
+    # nvmeprint.cpp (nvme_self_test_log écrit seulement si le contrôleur annonce l'autotest, OACS bit 4 ;
+    # current_self_test_operation{value}, current_self_test_completion_percent, table[]{self_test_code,
+    # self_test_result{value,string},power_on_hours}, entrée 0 = la plus récente)
+    sup = j.get('smart_support') or {}
+    if sup.get('available') is False or sup.get('enabled') is False or (
             'ata_smart_data' not in j and 'nvme_self_test_log' not in j):
+        return {'state': 'unsupported'}
+    if ((j.get('ata_smart_data') or {}).get('capabilities') or {}).get('self_tests_supported') is False:
         return {'state': 'unsupported'}
     ata = (j.get('ata_smart_data') or {}).get('self_test', {}).get('status') or {}
     if ata:
@@ -576,7 +588,8 @@ def job_run(name: str, actor: str) -> dict:
                     run_['state'] = 'error' if erreurs else 'unsupported'
                     run_['end'] = int(time.time())
                     run_['detail'] = ('test SMART refusé par ' + ', '.join(os.path.basename(x) for x in erreurs)
-                                      if erreurs else 'aucun disque avec SMART (disques virtuels ou carte SD)')
+                                      if erreurs else 'aucun disque avec autotest SMART '
+                                      '(disque virtuel, carte SD ou NVMe sans autotest)')
                 else:
                     run_['detail'] = f'test long lancé sur {lances} disque(s)'
         except (CmdError, OSError) as e:
@@ -635,7 +648,11 @@ def _suivre_run(r: dict) -> bool:
         t = smart_test_state(_smart_info(dsk))
         if t['state'] == 'running':
             encours = True
+            x['seen'] = True
             x['remaining'] = t.get('remaining')
+        elif not x.get('seen') and time.time() - r['start'] < SMART_DEMARRAGE_S:
+            # test tout juste lancé, pas encore vu « en cours » : le journal montre encore le résultat précédent
+            encours = True
         else:
             x.update(state='ok' if t['state'] == 'ok' else 'error', detail=t.get('detail'))
     if encours:

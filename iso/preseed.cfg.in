@@ -10,8 +10,12 @@ d-i time/zone string Europe/Paris
 d-i clock-setup/utc boolean true
 d-i clock-setup/ntp boolean true
 
-### Réseau (DHCP ou statique selon --net) ; nom imposé même si le DHCP en propose un autre
-d-i netcfg/choose_interface select auto
+### Réseau (DHCP ou statique selon --net) sur la carte --net-iface (nom ou MAC ; sinon « auto » : première carte avec
+### un lien) ; nom imposé même si le DHCP en propose un autre. Aucune configuration réseau de l'installateur dans le
+### système installé (« loopback ») : postinstall.sh écrit le netplan de kstore (une seule carte), l'installateur
+### ajouterait sinon /etc/netplan/00-installer-config.yaml après lui (finish-install.d/55netcfg-copy-config).
+d-i netcfg/choose_interface select @@IFACE@@
+d-i netcfg/target_network_config select loopback
 @@NETCFG@@
 d-i netcfg/get_hostname string @@HOSTNAME@@
 d-i netcfg/get_domain string

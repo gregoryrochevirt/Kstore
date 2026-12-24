@@ -206,8 +206,9 @@ def membre_ajouter(jeton: str, use: str, actor: str) -> dict:
     if c['usage'] != use:
         raise PlanError(f'agrégat existant en usage « {c["usage"]} » : un seul usage par tête')
     from . import ha
-    if use == 'ha' and ha.enabled():
-        raise PlanError('cluster HA déjà créé : les membres d\'un agrégat HA s\'ajoutent avant la création du cluster')
+    agrandir = use == 'ha' and ha.enabled()     # agrégat déjà en HA : agrandissement à chaud (ha.agrandir_agregat)
+    if agrandir and ha.mode() != 'ap':
+        raise PlanError('agrégat : haute disponibilité actif / passif seulement')
     if any(m['target'] == j['target'] or m['name'] == j['name'] for m in c['members']):
         raise PlanError(f'membre {j["name"]} déjà dans l\'agrégat')
     init = preparer(actor)['initiator']
@@ -233,8 +234,9 @@ def membre_ajouter(jeton: str, use: str, actor: str) -> dict:
         if not byid:
             raise PlanError('identifiant /dev/disk/by-id de la LUN introuvable')
         sig = run(['blkid', '-p', '-o', 'value', '-s', 'TYPE', dev], check=False, quiet=True).stdout.strip()
-        if sig and not (use == 'ha' and sig == 'LVM2_member'):
+        if sig and not (use == 'ha' and sig == 'LVM2_member' and not agrandir):
             raise PlanError(f'la LUN du membre {j["name"]} n\'est pas vide (signature {sig})')
+        agr = ha.agrandir_agregat(byid, actor) if agrandir else None
     except Exception:
         _adm(*_noeud(m), '--logout', check=False, quiet=True)
         _adm(*_noeud(m), '-o', 'delete', check=False, quiet=True)
@@ -242,7 +244,7 @@ def membre_ajouter(jeton: str, use: str, actor: str) -> dict:
     m.update(byid=byid, added=int(time.time()))
     c['members'].append(m)
     _save(c)
-    return {'member': m, 'status': status()}
+    return {'member': m, 'status': status(), 'agrandi': agr}
 
 
 def _pv_de(byid: str) -> str | None:
@@ -382,7 +384,9 @@ def status() -> dict:
             loc = int(run(['blockdev', '--getsize64', local], quiet=True).stdout.strip())
         except CmdError:
             loc = None
+        taille, lv = ha._taille('/dev/drbd/by-res/kha/0'), ha._taille(f'/dev/kha-{hc["cluster"]}/drbd')
         head.update(ha={'cluster': hc['cluster'], 'vip': hc['vip'], 'disk': hc['disk'], 'local_size': loc,
+                        'drbd_size': taille, 'copie_size': lv,
                         'drbd': ha.drbd(), 'role': ha.state().get('role'), 'peer_agregat_ok': pair_agregat_ok()})
     out['head'] = head
     return out
@@ -448,6 +452,8 @@ def reparer() -> list[str]:
     _pertes(etats)
     if c['usage'] == 'simple' and faits:
         startup_volumes(c)
+        from . import engine        # cibles iSCSI/NVMe des volumes de l'agrégat (absentes si le membre manquait)
+        engine.retablir_blocs('agrégation')
     return faits
 
 
@@ -474,19 +480,26 @@ def _iscsi(dev: str) -> bool:
 
 def startup():
     """Au démarrage du moteur (avant la haute disponibilité) : sessions des membres ouvertes si open-iscsi ne l'a pas
-    déjà fait, attente des LUN (30 s au plus), puis groupes activés et volumes montés (usage simple : leurs unités de
+    déjà fait, attente des LUN (45 s au plus, sessions réanalysées), puis groupes activés et volumes montés (usage simple : leurs unités de
     montage sont en nofail, le démarrage ne les attend pas). Usage ha : le groupe local de « kha » est activé ici,
     ha.startup() monte ensuite la ressource DRBD."""
     c = conf()
     if not c or not c.get('members'):
         return
-    for m in c['members']:
-        if not os.path.exists(_by_path(m)):
-            _adm(*_noeud(m), '--login', check=False, quiet=True)
-    fin = time.time() + 30
+    # Toutes les 5 s, pour chaque LUN absente : nouvelle analyse de la session (--rescan) puis connexion si elle manque.
+    # Redémarrage simultané de la tête et des membres (banc lot L, 2026-12-24) : la session vers un membre encore en
+    # démarrage s'ouvre avant que sa cible ne publie la LUN ; la session reste ouverte sans disque et rien ne la
+    # réanalyse (le groupe restait partiel, le volume jamais monté).
+    fin, prochain = time.time() + 45, 0.0
     while time.time() < fin and not all(os.path.exists(_by_path(m)) for m in c['members']):
+        if time.time() >= prochain:
+            for m in c['members']:
+                if not os.path.exists(_by_path(m)):
+                    _adm(*_noeud(m), '--rescan', check=False, quiet=True)
+                    _adm(*_noeud(m), '--login', check=False, quiet=True)
+            prochain = time.time() + 5
         time.sleep(1)
-    run(['udevadm', 'settle', '--timeout=20'], check=False, quiet=True)
+    run(['udevadm', 'settle', '--timeout=15'], check=False, quiet=True)
     manquants = [m['name'] for m in c['members'] if not os.path.exists(_by_path(m))]
     if manquants:
         log(f'agrégation : membre(s) injoignable(s) au démarrage : {", ".join(manquants)}')
@@ -503,7 +516,9 @@ def startup_volumes(c: dict):
         for u in glob.glob('/etc/systemd/system/srv-kstore-*.mount'):
             t = read(u, '') or ''
             if any(f'"vg": "{vg}"' in t for vg in vgs):
-                run(['systemctl', 'start', os.path.basename(u)], check=False)
+                # --no-block : un membre absent laisse le périphérique manquant ; attendre son délai bloquerait le
+                # démarrage du moteur (arrêté par systemd au bout de 90 s, interface indisponible)
+                run(['systemctl', 'start', '--no-block', os.path.basename(u)], check=False)
         if os.path.exists('/etc/exports.d/kstore.exports'):
             run(['systemctl', 'start', 'nfs-server.service'], check=False, quiet=True)
             run(['exportfs', '-ra'], check=False, quiet=True)
