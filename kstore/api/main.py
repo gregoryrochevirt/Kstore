@@ -234,7 +234,20 @@ def about(u: User = Depends(auth.current)):
     return {'name': 'kstore', 'version': __version__, 'authors': 'Gregory Roche et Claude Code',
             'repository': gitlab if c['source'] == 'gitlab' else github,
             'update_source': source, 'last_check': updates.last_check(), 'base': 'Debian 13 « trixie »',
-            'license': 'AGPL-3.0-or-later', 'license_url': 'https://www.gnu.org/licenses/agpl-3.0.html'}
+            'license': 'AGPL-3.0-or-later', 'license_url': licence_url(c)}
+
+
+LICENCE_GNU = 'https://www.gnu.org/licenses/agpl-3.0.html'
+
+
+def licence_url(c: dict) -> str:
+    """Lien « Licence » de l'À propos (1.7.3) : le fichier LICENSE du dépôt d'où viennent les mises à jour (GitHub ou
+    GitLab, branche main) ; texte de la licence sur gnu.org pour une source HTTP ou un fichier déposé."""
+    if c.get('source') == 'github':
+        return 'https://github.com/' + (c.get('github_repo') or updates.GITHUB_REPO) + '/blob/main/LICENSE'
+    if c.get('source') == 'gitlab' and c.get('gitlab_url') and c.get('project'):
+        return c['gitlab_url'].rstrip('/') + '/' + c['project'].strip('/') + '/-/blob/main/LICENSE'
+    return LICENCE_GNU
 
 
 def _cle_langue(u: User) -> str:

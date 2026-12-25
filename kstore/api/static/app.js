@@ -157,6 +157,7 @@ K.SECTIONS = [
   { key: 'config', label: 'Configuration', icon: 'archive', group: 'Administration', sec: 'system', admin: true },
   { key: 'logs', label: 'Journaux', icon: 'file-text', group: 'Administration', sec: 'system', admin: true },
   { key: 'alerts', label: 'Alertes', icon: 'bell', group: 'Administration', sec: 'system', admin: true },
+  { key: 'ports', label: 'Ports', icon: 'ethernet-port', group: 'Administration', sec: 'system' },
   { key: 'hardware', label: 'Matériel', icon: 'thermometer', group: 'Administration', sec: 'system', qnap: true },
   { key: 'audit', label: 'Journal d\'audit', icon: 'scroll-text', group: 'Administration', sec: 'system' },
 ];
@@ -898,7 +899,7 @@ K.about = async function () {
       ['Auteurs', a.authors],
       ['Dépôt', h('a', { href: a.repository, target: '_blank', rel: 'noopener' }, a.repository)],
       a.license ? ['Licence', h('a', { href: a.license_url, target: '_blank', rel: 'noopener' }, a.license)] : null,
-      ['Source des mises à jour', src.source === 'github' ? 'GitHub (releases)' : src.source === 'gitlab' ? 'GitLab (releases)' : src.source === 'http' ? h('span', {}, 'Serveur HTTP · ', h('span', { class: 'mono' }, src.url || '—')) : 'Fichier déposé (.deb)'],
+      ['Source des mises à jour', src.source === 'github' ? 'GitHub (releases)' : src.source === 'gitlab' ? 'GitLab (releases)' : src.source === 'http' ? h('span', {}, 'Serveur HTTP', ' · ', h('span', { class: 'mono' }, src.url || '—')) : 'Fichier déposé (.deb)'],
     ]),
     h('div', { class: 'label-upper' }, 'Mises à jour'), res);
   const verifier = async (close, btn) => {

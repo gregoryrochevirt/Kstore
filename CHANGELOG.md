@@ -3,6 +3,11 @@
 Les notes de chaque section sont reprises telles quelles dans les releases et affichées par le bouton
 « Mettre à jour kstore » (page Mises à jour).
 
+## 1.7.3 — 2026-12-25 — Ports et flux réseau
+- **Page Ports** (Administration → Ports) : tous les ports TCP et UDP utilisés par kstore, avec la source, la destination, le sens d'ouverture de la connexion, le service, le besoin (obligatoire ou optionnel), le chiffrement, la valeur par défaut et l'endroit où la changer. Un schéma par façon de déployer : kstore seul, cluster HA à 2 nœuds et témoin, réplication vers un 3e site, vCenter et plugin kstore-vcenter. TCP et UDP se distinguent par la couleur et le trait. Tableau filtrable, écoutes locales et ports absents de kstore, règles de pare-feu prêtes à copier (nftables sur kstore, exemple côté client). En français et en anglais, en clair et en sombre.
+- **Documentation des ports** : `docs/ports.md`, page autonome `docs/ports.html` (français / anglais, clair / sombre, sans flash) et un SVG par schéma dans `docs/ports/`. Tout est généré par `tools/docs/schema-ports.py`, qui refuse un lien non relié à ses boîtes, un texte qui déborde (en français comme en anglais) ou un port dessiné absent du tableau.
+- **À propos** : le lien de la licence ouvre le fichier `LICENSE` du dépôt d'où viennent les mises à jour (GitHub ou GitLab, branche `main`) ; texte de la licence sur gnu.org pour une source HTTP ou un fichier déposé. Le libellé « Serveur HTTP » de la source des mises à jour est traduit en anglais.
+
 ## 1.7.2 — 2026-12-25
 - **Intégration vCenter** : nouvelle API `/api/v1/vsphere` pour le plugin kstore de vCenter. Elle crée, agrandit et supprime des datastores NFS (export `rw`, `sync`, `no_root_squash`) ou iSCSI (une cible par datastore, LUN 0, accès par IQN d'initiateur), remplace la liste des hôtes autorisés, prend, supprime et restaure des snapshots. Chaque opération passe par le plan habituel, avec retour arrière automatique, révision et journal d'audit.
 - **Jeton d'API « vSphere (stockage) »** (page Accès & sécurité) : il ne sert qu'à cette API et ne touche qu'aux datastores qu'elle a créés (volumes `vs-…`). Tout le reste de kstore lui est refusé. La suppression demande le nom du datastore.

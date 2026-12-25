@@ -127,6 +127,33 @@ def textes_schema(src: str):
     return [_h.unescape(t) for t in out]
 
 
+def textes_ports(src: str):
+    """Textes de ports-data.js (généré par tools/docs/schema-ports.py) : chaînes des données, textes et aria-label
+    des schémas SVG. Les références au code (« ref ») et les règles de pare-feu ne sont pas des textes à traduire."""
+    import html as _h
+    d = json.loads(src[src.index('/*DONNEES*/') + 11:src.index('/*FIN*/')])
+    out = []
+
+    def walk(x, cle=None):
+        if isinstance(x, str):
+            if x.startswith('<svg'):
+                out.extend(_h.unescape(t) for t in re.findall(r'>([^<>]+)<', x))
+                out.extend(_h.unescape(t) for t in re.findall(r'aria-label="([^"]+)"', x))
+            elif cle != 'ref':
+                out.append(x)
+        elif isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, k)
+        elif isinstance(x, list):
+            if cle in ('nft', 'client'):
+                out.extend(t for t, com in x if com)
+                return
+            for v in x:
+                walk(v, cle)
+    walk(d)
+    return out
+
+
 def francais(s: str) -> bool:
     t = s.strip()
     if len(t) < 2 or not re.search(r'[A-Za-zÀ-ÿœŒ]', t):
@@ -180,7 +207,8 @@ def releve():
         fichiers = [f for f in fichiers if f.name in garde]
     for f in fichiers:
         src = f.read_text(encoding='utf-8')
-        lits = textes_schema(src) if f.name == 'ha-schema.js' else litteraux(src)
+        lits = textes_schema(src) if f.name == 'ha-schema.js' else textes_ports(src) if f.name == 'ports-data.js' \
+            else litteraux(src)
         for s in lits:
             if francais(s):
                 vus.setdefault(s.strip(), set()).add(f.name)

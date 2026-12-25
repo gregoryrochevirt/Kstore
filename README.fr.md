@@ -15,14 +15,23 @@ arrière automatique en cas d'échec.
 
 ## Captures d'écran
 
+Instance de démonstration avec des données d'exemple (noms génériques, adresses de documentation), thèmes clair et
+sombre, français et anglais.
+
 | | |
 |---|---|
-| **Connexion** (choix de la langue en haut à droite)<br>![Connexion](docs/captures/apercu/00-connexion.png) | **Tableau de bord**<br>![Tableau de bord](docs/captures/apercu/01-tableau-de-bord.png) |
-| **Disques**<br>![Disques](docs/captures/apercu/02-disques.png) | **Volumes**<br>![Volumes](docs/captures/apercu/03-volumes.png) |
-| **Partages NFS / SMB**<br>![Partages](docs/captures/apercu/04-partages.png) | **Journaux** (paquet de support, syslog distant)<br>![Journaux](docs/captures/apercu/07-journaux.png) |
+| **Tableau de bord** (thème clair)<br>![Tableau de bord](docs/screenshots/dashboard-fr-light.png) | **Tableau de bord** en anglais, thème sombre<br>![Dashboard](docs/screenshots/dashboard-en-dark.png) |
+| **Disques** : SMART, membres RAID et disque de secours, pool ZFS, groupes LVM<br>![Disques](docs/screenshots/disks-en-light.png) | **Volumes** : LVM fin, XFS, datasets et zvols ZFS, quotas de dossier et par utilisateur<br>![Volumes](docs/screenshots/volumes-en-dark.png) |
+| **Partages NFS / SMB**<br>![Partages](docs/screenshots/shares-en-light.png) | **iSCSI / NVMe-over-TCP**<br>![iSCSI / NVMe](docs/screenshots/block-fr-dark.png) |
+| **Snapshots** : politiques planifiées et rétention<br>![Snapshots](docs/screenshots/snapshots-en-dark.png) | **Réseau** : agrégats, VLAN, ponts, essai avec retour arrière automatique<br>![Réseau](docs/screenshots/network-en-light.png) |
+| **Ports et flux réseau**, cluster HA à 2 nœuds et témoin<br>![Ports](docs/screenshots/ports-fr-light.png) | **Ports**, kstore seul (anglais)<br>![Ports](docs/screenshots/ports-en-dark.png) |
+| **À propos de kstore** (thème sombre)<br>![À propos](docs/screenshots/about-fr-dark.png) | **About** en anglais, thème clair<br>![About](docs/screenshots/about-en-light.png) |
+
+Haute disponibilité, captures d'un cluster de test (adresses masquées) :
+
+| | |
+|---|---|
 | **Haute disponibilité, actif / actif avec témoin**<br>![HA actif / actif](docs/captures/apercu/05-haute-disponibilite-actif-actif.png) | **Haute disponibilité, 3 nœuds**<br>![HA 3 nœuds](docs/captures/apercu/06-haute-disponibilite-3-noeuds.png) |
-| **Mises à jour**<br>![Mises à jour](docs/captures/apercu/08-mises-a-jour.png) | **À propos de kstore** (après « Vérifier les mises à jour »)<br>![À propos](docs/captures/apercu/09-a-propos.png) |
-| **Façade QNAP** (maquette, données simulées)<br>![Matériel QNAP](docs/captures/apercu/10-materiel-qnap-maquette.png) | **En anglais** : tableau de bord<br>![Dashboard](docs/captures/apercu/20-en-dashboard.png) |
 
 ## Fonctionnalités
 
@@ -158,6 +167,18 @@ sudo apt install zfs-dkms zfsutils-linux linux-headers-amd64   # facultatif, pou
 ```
 
 kstore prend en charge le réseau (netplan + systemd-networkd), Samba, NFS et LIO : à installer sur une machine dédiée.
+
+## Ports réseau
+
+Tous les ports TCP et UDP utilisés par kstore (source → destination, sens, service, besoin, chiffrement, valeur par
+défaut et où la changer), avec un schéma par façon de déployer (kstore seul, cluster HA à 2 nœuds et témoin,
+réplication vers un 3e site, vCenter et plugin kstore-vcenter) et des règles de pare-feu prêtes à copier :
+[docs/ports.md](docs/ports.md), version illustrée en français et en anglais, thèmes clair et sombre :
+[docs/ports.html](docs/ports.html). La même page est dans l'interface : **Administration → Ports**.
+
+En résumé : interface et API en HTTPS sur 443/TCP ; NFS 4.1 / 4.2 sur 2049/TCP (NFS 3 : 111, 20048, 32765, 32803/TCP
+et 111, 20048, 32765, 32769/UDP, ports fixés par kstore) ; SMB 445/TCP ; iSCSI 3260/TCP ; NVMe/TCP 4420/TCP ;
+S3 9000/TCP ; haute disponibilité : DRBD 7789-7791/TCP, kstore-ha 7795/UDP et TCP, témoin 7796/UDP.
 
 ## Architecture en bref
 

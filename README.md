@@ -15,14 +15,22 @@ rollback if something fails.
 
 ## Screenshots
 
+Demo instance with sample data (generic names, documentation addresses), light and dark themes, English and French.
+
 | | |
 |---|---|
-| **Sign-in** (language picker top right)<br>![Sign-in](docs/captures/apercu/00-connexion.png) | **Dashboard** (English)<br>![Dashboard](docs/captures/apercu/20-en-dashboard.png) |
-| **Disks**<br>![Disks](docs/captures/apercu/02-disques.png) | **Volumes**<br>![Volumes](docs/captures/apercu/03-volumes.png) |
-| **NFS / SMB shares**<br>![Shares](docs/captures/apercu/04-partages.png) | **Logs** (support bundle, remote syslog)<br>![Logs](docs/captures/apercu/07-journaux.png) |
-| **High availability, active / active with witness**<br>![HA active / active](docs/captures/apercu/05-haute-disponibilite-actif-actif.png) | **High availability, 3 nodes** (English)<br>![HA 3 nodes](docs/captures/apercu/21-en-high-availability.png) |
-| **Updates**<br>![Updates](docs/captures/apercu/08-mises-a-jour.png) | **About kstore** (after "Check for updates")<br>![About](docs/captures/apercu/09-a-propos.png) |
-| **QNAP front panel** (mock-up, simulated data)<br>![QNAP hardware](docs/captures/apercu/10-materiel-qnap-maquette.png) | **Dashboard** (French)<br>![Tableau de bord](docs/captures/apercu/01-tableau-de-bord.png) |
+| **Dashboard**: capacity, health, disks and SMART, sharing services<br>![Dashboard, dark theme](docs/screenshots/dashboard-en-dark.png) | **Dashboard** in French, light theme<br>![Dashboard in French](docs/screenshots/dashboard-fr-light.png) |
+| **Disks**: SMART, RAID members and hot spare, ZFS pool, LVM groups<br>![Disks](docs/screenshots/disks-en-light.png) | **Volumes**: thin LVM, XFS, ZFS datasets and zvols, folder and per-user quotas<br>![Volumes](docs/screenshots/volumes-en-dark.png) |
+| **NFS / SMB shares**: SMB ACLs and previous versions, NFS exports and their live state<br>![NFS / SMB shares](docs/screenshots/shares-en-light.png) | **iSCSI / NVMe-over-TCP** targets for hypervisors (French)<br>![iSCSI / NVMe](docs/screenshots/block-fr-dark.png) |
+| **Snapshots**: scheduled policies with retention, browsable snapshots<br>![Snapshots](docs/screenshots/snapshots-en-dark.png) | **Network**: bonds, VLANs, bridges, trial with automatic rollback<br>![Network](docs/screenshots/network-en-light.png) |
+| **Ports and network flows** per deployment option<br>![Ports](docs/screenshots/ports-en-dark.png) | **Ports**, 2-node HA cluster with witness (French)<br>![Ports, HA cluster](docs/screenshots/ports-fr-light.png) |
+| **About kstore**: version, authors, license, update check<br>![About](docs/screenshots/about-en-light.png) | **About** in French, dark theme<br>![About in French](docs/screenshots/about-fr-dark.png) |
+
+High availability, captured on a test cluster (addresses masked):
+
+| | |
+|---|---|
+| **High availability, active / active with witness**<br>![HA active / active](docs/captures/apercu/05-haute-disponibilite-actif-actif.png) | **High availability, 3 nodes**<br>![HA 3 nodes](docs/captures/apercu/21-en-high-availability.png) |
 
 ## Features
 
@@ -155,6 +163,18 @@ sudo apt install zfs-dkms zfsutils-linux linux-headers-amd64   # optional, for Z
 ```
 
 kstore takes over networking (netplan + systemd-networkd), Samba, NFS and LIO; install it on a dedicated machine.
+
+## Network ports
+
+Every TCP and UDP port used by kstore (source → destination, direction, service, when needed, encryption, default
+value and where to change it), with one diagram per deployment option (standalone kstore, 2-node HA cluster and
+witness, replication to a 3rd site, vCenter and the kstore-vcenter plugin) and ready-to-copy firewall rules:
+[docs/ports.html](docs/ports.html) (English and French, light and dark themes; French text version:
+[docs/ports.md](docs/ports.md)). The same page is in the web interface: **Administration → Ports**.
+
+In short: web interface and API over HTTPS on 443/TCP; NFS 4.1 / 4.2 on 2049/TCP (NFS 3: 111, 20048, 32765,
+32803/TCP and 111, 20048, 32765, 32769/UDP, ports fixed by kstore); SMB 445/TCP; iSCSI 3260/TCP; NVMe/TCP
+4420/TCP; S3 9000/TCP; high availability: DRBD 7789-7791/TCP, kstore-ha 7795/UDP and TCP, witness 7796/UDP.
 
 ## Architecture in short
 

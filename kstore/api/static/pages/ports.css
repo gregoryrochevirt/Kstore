@@ -1,0 +1,54 @@
+/* Généré par tools/docs/schema-ports.py — ne pas modifier à la main.
+   Schémas de la page Ports (interface) et de docs/ports.html : sombre par défaut, clair sous html[data-theme="light"]. */
+.ports-schema {
+  --ps-fond: #1c2a33; --ps-bord: #26353f; --ps-b: #2b3a45; --ps-b-bord: #6f808b; --ps-k: #1d3a4a; --ps-k-bord: #49afd9;
+  --ps-t: #e9ecef; --ps-s: #b9c4cb; --ps-tcp: #49afd9; --ps-udp: #f0a03c; --ps-p: #17242b; --ps-pt-tcp: #8fd0ec;
+  --ps-pt-udp: #f2b066; --ps-zone: #6f808b; --ps-zone-t: #c1cdd4; --ps-leg: #c1cdd4;
+  background: var(--ps-fond); border: 1px solid var(--ps-bord); border-radius: 3px; overflow-x: auto; }
+html[data-theme="light"] .ports-schema {
+  --ps-fond: #ffffff; --ps-bord: #c9d2d8; --ps-b: #f4f7f9; --ps-b-bord: #8c9ba5; --ps-k: #e6f2f8; --ps-k-bord: #0072a3;
+  --ps-t: #21333b; --ps-s: #4f616d; --ps-tcp: #0072a3; --ps-udp: #b35000; --ps-p: #ffffff; --ps-pt-tcp: #005a82;
+  --ps-pt-udp: #8f4000; --ps-zone: #8c9ba5; --ps-zone-t: #3c4d56; --ps-leg: #3c4d56; }
+.ports-schema .ps-svg { display: block; width: 100%; min-width: 900px; height: auto;
+  font-family: 'Inter', 'Metropolis', 'Segoe UI', Roboto, system-ui, sans-serif; }
+.ports-schema .ps-b rect { fill: var(--ps-b); stroke: var(--ps-b-bord); stroke-width: 1; }
+.ports-schema .ps-b-k rect { fill: var(--ps-k); stroke: var(--ps-k-bord); stroke-width: 2; }
+.ports-schema .ps-bt { fill: var(--ps-t); font-size: 14px; font-weight: 600; }
+.ports-schema .ps-bs { fill: var(--ps-s); font-size: 12px; }
+.ports-schema .ps-l { fill: none; stroke-width: 2; }
+.ports-schema .ps-tcp { stroke: var(--ps-tcp); }
+.ports-schema .ps-udp { stroke: var(--ps-udp); stroke-dasharray: 7 5; }
+.ports-schema .ps-fl-tcp { fill: var(--ps-tcp); }
+.ports-schema .ps-fl-udp { fill: var(--ps-udp); }
+.ports-schema .ps-p rect { fill: var(--ps-p); stroke-width: 1.5; }
+.ports-schema .ps-p-tcp rect { stroke: var(--ps-tcp); }
+.ports-schema .ps-p-udp rect { stroke: var(--ps-udp); stroke-dasharray: 4 3; }
+.ports-schema .ps-pp { font-size: 12px; font-weight: 700; }
+.ports-schema .ps-ps { font-size: 12px; }
+.ports-schema .ps-p-tcp text { fill: var(--ps-pt-tcp); }
+.ports-schema .ps-p-udp text { fill: var(--ps-pt-udp); }
+.ports-schema .ps-zone { fill: none; stroke: var(--ps-zone); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.ports-schema .ps-zone-t { fill: var(--ps-zone-t); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .3px; }
+.ports-schema .ps-leg-t { fill: var(--ps-leg); font-size: 12px; }
+.ports-notes { margin: 10px 0 0; padding-left: 18px; font-size: 13px; }
+.ports-choix { margin-bottom: 14px; }
+.ports-chapo { margin: 0 0 12px; }
+.ports-filtre { max-width: 420px; margin-bottom: 10px; }
+.ports-h2 { font-size: 18px; font-weight: 400; margin: 26px 0 12px; }
+.ports-tbl { min-width: 1560px; }
+.ports-tbl td { min-width: 70px; }
+.ports-tbl td:nth-child(7), .ports-tbl td:nth-child(10) { min-width: 190px; }
+.ports-tbl td.ports-port, .ports-tbl td.ports-ref { font-family: var(--mono, 'JetBrains Mono', 'DejaVu Sans Mono', monospace); font-size: 12.5px; }
+.ports-tbl td.ports-port { white-space: nowrap; font-weight: 600; }
+.ports-proto { display: inline-block; padding: 0 6px; border-radius: 3px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  border: 1px solid #49afd9; color: #8fd0ec; }
+.ports-proto.udp { border: 1px dashed #f0a03c; color: #f2b066; }
+.ports-proto.mixte { border-color: #b39cf0; color: #d3c6f7; }
+html[data-theme="light"] .ports-proto { border-color: #0072a3; color: #005a82; }
+html[data-theme="light"] .ports-proto.udp { border-color: #b35000; color: #8f4000; }
+html[data-theme="light"] .ports-proto.mixte { border-color: #6a3fc8; color: #5a32b0; }
+.ports-nft { margin: 0; padding: 12px 14px; overflow-x: auto; border-radius: 3px; font-size: 12.5px; line-height: 1.55;
+  background: #17242b; color: #dce3e8; border: 1px solid #26353f; }
+.ports-nft .c { color: #9fd57a; }
+html[data-theme="light"] .ports-nft { background: #f4f7f9; color: #21333b; border-color: #c9d2d8; }
+html[data-theme="light"] .ports-nft .c { color: #2f6f00; }
