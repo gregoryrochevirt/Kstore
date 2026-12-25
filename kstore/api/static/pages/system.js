@@ -317,7 +317,8 @@
   K.pages.access = {
     title: 'Accès & sécurité',
     async render(el) {
-      const [a, ssh] = await Promise.all([K.get('/api/access'), K.get('/api/access/ssh').catch(() => null)]);
+      const [a, ssh, integ] = await Promise.all([K.get('/api/access'), K.get('/api/access/ssh').catch(() => null),
+        K.get('/api/v1/vsphere/integration').catch(() => null)]);
       const c = a.oidc || {}, roles = c.roles || {};
       el.append(K.pageHead('Accès & sécurité', 'Keycloak OIDC, compte local de secours, jetons d\'API',
         K.can('admin') ? [K.btn('Nouveau jeton', () => newToken(), 'btn-primary', {}, 'plus')] : null,
@@ -352,9 +353,13 @@
         K.note(h('span', {}, 'Mot de passe + TOTP. En cas de perte : ', h('code', {}, 'sudo kstore-ctl reset-admin'), ' sur la console, puis nouvel enrôlement.'))), null, 'shield-check'));
 
       const newToken = () => {
-        const name = K.input({}), role = K.select([['reader', 'lecture'], ['operator', 'opérateur'], ['admin', 'administrateur']], 'reader');
+        const name = K.input({}), role = K.select([['reader', 'lecture'], ['operator', 'opérateur'], ['admin', 'administrateur'], ['vsphere', 'vSphere (stockage)']], 'reader');
         const days = K.input({ type: 'number', min: 1, max: 730, value: 90 });
-        K.modal('Nouveau jeton d\'API', K.form(K.field('Nom', name, 'minuscules, ex. supervision'), K.row(K.field('Rôle', role), K.field('Validité (jours)', days, '1 à 730'))),
+        // rôle vSphere (intégration vCenter) : jeton seulement, portée limitée à /api/v1/vsphere (kstore/api/vsphere.py)
+        const aide = K.note('Rôle vSphere : pour le plugin kstore de vCenter. Le jeton ne sert qu\'aux routes /api/v1/vsphere : créer, agrandir, supprimer les datastores NFS et iSCSI « vs-… », leurs accès et leurs snapshots. Tout le reste de l\'API lui est refusé.');
+        const voir = () => { aide.hidden = role.value !== 'vsphere'; };
+        role.addEventListener('change', voir); voir();
+        K.modal('Nouveau jeton d\'API', K.form(K.field('Nom', name, 'minuscules, ex. supervision'), K.row(K.field('Rôle', role), K.field('Validité (jours)', days, '1 à 730')), aide),
           [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Créer', kind: 'btn-primary', icon: 'plus', action: async () => {
             const r = await K.post('/api/access/tokens', { name: name.value.trim(), role: role.value, days: +days.value });
             K.modal('Jeton créé', h('div', {}, K.note('Copier ce jeton maintenant : il ne sera plus affiché. En-tête : Authorization: Bearer <jeton>.', 'warn'),
@@ -362,12 +367,27 @@
           } }], { icon: 'fingerprint', tone: 'system' });
       };
       grid.append(K.card('Jetons d\'API', (a.tokens || []).length ? K.table([
-        { label: 'Nom', render: (x) => h('span', { class: 'inline' }, K.icon('fingerprint', 'ico-sm'), h('b', {}, x.name)) }, { label: 'Rôle', render: (x) => K.pill(x.role, 'acc', false) },
+        { label: 'Nom', render: (x) => h('span', { class: 'inline' }, K.icon('fingerprint', 'ico-sm'), h('b', {}, x.name)) }, { label: 'Rôle', render: (x) => K.pill(x.role === 'vsphere' ? 'vSphere (stockage)' : x.role, 'acc', false) },
         { label: 'Expire', render: (x) => K.date(x.expires) }, { label: 'Dernier usage', render: (x) => x.last_used ? K.ago(x.last_used) : 'jamais' }, { label: 'Par', key: 'actor' },
         { label: '', cls: 'actions', render: (x) => K.btn('Révoquer', async () => { await K.del('/api/access/tokens/' + encodeURIComponent(x.id)); K.refresh(); }, 'btn-sm btn-danger', {}, 'trash-2') }],
       a.tokens, { compact: true }) : K.empty('fingerprint', 'Aucun jeton d\'API', 'Un jeton permet à un script ou à un outil de supervision d\'appeler l\'API avec un rôle limité.',
         K.btn('Nouveau jeton', newToken, 'btn-primary', {}, 'plus'), true),
       null, 'fingerprint'));   // création par le bouton du haut (2026-12-20)
+
+      // intégration vCenter (désactivée par défaut) : origines HTTPS des vCenter autorisées à afficher l'interface
+      // dans un cadre (frame-ancestors des pages de l'interface seulement, jamais de l'API) ; recopiées au pair en HA
+      if (integ) {
+        const orig = h('textarea', { class: 'input mono', rows: 3, spellcheck: 'false', 'aria-label': 'origines vCenter', placeholder: 'https://vc.exemple.lan' });
+        orig.value = (integ.origines || []).join('\n');
+        grid.append(K.card('Intégration vCenter', K.form(
+          h('div', { class: 'inline' }, integ.actif ? K.pill('activée', 'warn', 'puzzle') : K.pill('désactivée', 'off', 'puzzle')),
+          K.field('Origines autorisées (une par ligne)', orig, 'https://hôte[:port] des vCenter enregistrés, sans chemin ; vide = désactivée'),
+          K.note('Ces vCenter peuvent afficher les pages de l\'interface kstore dans un cadre du vSphere Client. L\'API n\'est jamais concernée ; les autres sites restent refusés. En haute disponibilité, le réglage est recopié sur le pair.'),
+          h('div', { class: 'btn-row' }, K.btn('Enregistrer', async () => {
+            await K.put('/api/v1/vsphere/integration', { origines: orig.value.split('\n').map((x) => x.trim()).filter(Boolean) });
+            K.toast('Intégration vCenter enregistrée.', 'ok'); K.refresh();
+          }, 'btn-primary', {}, 'save'))), null, 'puzzle'));
+      }
 
       // accès SSH de maintenance : compte console kstore-ops (verrouillé et sans clé sur une OVA, une ISO générique
       // ou une image Pi), ouvert ici pour un diagnostic root puis refermé

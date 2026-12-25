@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "kstore-config"
-version = "1.7.1"
+version = "1.7.2"
 dependencies = [
  "aes-gcm",
  "base64",

@@ -143,16 +143,21 @@ cherche_media() {
   done
   return 1
 }
+. $K/setup/slot.sh
 if [ -f $K/kstore-config.yaml ]; then
   cp $K/kstore-config.yaml $D/config.yaml; SRC="CD kstore (/kstore/kstore-config.yaml)"
   [ -f $K/kstore-config.pass ] && cp $K/kstore-config.pass $D/config.pass
+elif lire_emplacement $K/config-slot.bin $D/config.yaml $D/config.pass; then
+  SRC="CD kstore (emplacement de configuration)"
 else
   modprobe usb-storage 2>/dev/null; modprobe uas 2>/dev/null; modprobe vfat 2>/dev/null; modprobe isofs 2>/dev/null
   udevadm settle --timeout=10 >/dev/null 2>&1
   cherche_media || true
 fi
 
-charge() {   # analyse $D/config.yaml → variables KS_* ; 0 si valide
+. $K/setup/macs.sh
+charge() {   # analyse $D/config.yaml → variables KS_* ; 0 si valide (cartes désignées par MAC traduites en noms)
+  cartes_par_mac $D/config.yaml
   $KC installer-env $D/config.yaml > $D/env 2>>$D/journal
   . $D/env
   [ "$KS_VALID" = 1 ]

@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..schema import DesiredState
-from . import agent, alertes, auth, backup, dashboard, db, updates
+from . import agent, alertes, auth, backup, dashboard, db, updates, vsphere
 from .auth import User, need
 
 STATIC = os.path.join(os.path.dirname(__file__), 'static')
@@ -30,6 +30,7 @@ app = FastAPI(title='kstore', version=__version__, docs_url='/api/docs', openapi
               redoc_url=None)
 app.mount('/static', StaticFiles(directory=STATIC), name='static')
 app.include_router(alertes.router)      # alertes par e-mail, /metrics (kstore/api/alertes.py)
+app.include_router(vsphere.router)      # intégration vCenter, /api/v1/vsphere (kstore/api/vsphere.py)
 
 OPERATOR_SECTIONS = {'nfs_exports', 'smb_shares', 'quotas', 'user_quotas', 'snapshot_policies'}
 
@@ -42,15 +43,23 @@ def actor(u: User) -> str:
     return f'{u.name} ({u.role})'
 
 
+CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; {fa}; base-uri 'none'"
+
+
 @app.middleware('http')
 async def headers(request: Request, call_next):
     resp = await call_next(request)
     resp.headers['X-Content-Type-Options'] = 'nosniff'
-    resp.headers['X-Frame-Options'] = 'DENY'
     resp.headers['Referrer-Policy'] = 'same-origin'
     resp.headers['Strict-Transport-Security'] = 'max-age=31536000'
-    resp.headers['Content-Security-Policy'] = ("default-src 'self'; img-src 'self' data:; style-src 'self'; "
-                                               "script-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+    # intégration vCenter (réglage admin, désactivé par défaut) : seules les pages de l'interface (« / » et
+    # /static/) peuvent s'afficher dans un cadre des vCenter enregistrés ; l'API et le reste gardent DENY / 'none'
+    origines = vsphere.origines_integration() if vsphere.page_integrable(request.url.path) else []
+    if origines:
+        resp.headers['Content-Security-Policy'] = CSP.format(fa=vsphere.frame_ancestors(origines))
+    else:
+        resp.headers['X-Frame-Options'] = 'DENY'
+        resp.headers['Content-Security-Policy'] = CSP.format(fa="frame-ancestors 'none'")
     if request.url.path.startswith('/api/'):
         resp.headers['Cache-Control'] = 'no-store'
     return resp
@@ -1445,7 +1454,7 @@ def access_oidc_test(u: User = Depends(need('admin'))):
 def token_new(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
     name = str(body.get('name', ''))
     role = str(body.get('role', 'reader'))
-    if not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,40}', name) or role not in auth.ROLES:
+    if not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,40}', name) or role not in auth.ROLES_JETON:
         raise HTTPException(400, 'nom (minuscules) ou rôle invalide')
     tok = auth.token_create(name, role, max(1, min(730, int(body.get('days', 90)))), actor(u))
     db.audit(actor(u), ip(request), 'token.create', name, {'role': role})

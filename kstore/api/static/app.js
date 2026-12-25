@@ -72,6 +72,16 @@ K.setLang = async function (l, opts = {}) {
     K.route(true);
   }
 };
+/* Sélecteur de thème Automatique / Clair / Sombre (barre du haut, page de connexion, assistant) : static/theme.js. */
+K.THEMES = [['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']];
+K.themeSelect = function (cls) {
+  const T = window.kstoreTheme;
+  const p = T ? T.pref() : 'auto';
+  const s = K.h('select', { class: 'input lang-select theme-select' + (cls ? ' ' + cls : ''), 'aria-label': 'Thème', title: 'Thème' },
+    K.THEMES.map(([v, l]) => K.h('option', { value: v, selected: v === p }, l)));
+  s.addEventListener('change', () => { if (T) T.choisir(s.value); });
+  return s;
+};
 /* Sélecteur de langue (barre du haut, page de connexion). */
 K.langSelect = function (cls) {
   const s = K.h('select', { class: 'input lang-select' + (cls ? ' ' + cls : ''), 'aria-label': 'Langue', title: 'Langue' },
@@ -153,7 +163,8 @@ K.SECTIONS = [
 K.section = (key) => K.SECTIONS.find((s) => s.key === key) || K.SECTIONS[0];
 /* Couleur d'un élément (tuile d'objet, élément de menu) = couleur d'une section. */
 K.tone = function (el, sec, prefix = '--t') {
-  el.style.setProperty(prefix, K.SEC_HEX[sec] || K.SEC_HEX.dashboard);
+  // variable de la feuille de style (--c-<section>) : la couleur suit le thème clair / sombre
+  el.style.setProperty(prefix, K.SEC_HEX[sec] ? 'var(--c-' + sec + ')' : 'var(--c-dashboard)');
   el.style.setProperty(prefix + '-rgb', K.SEC_RGB[sec] || K.SEC_RGB.dashboard);
   return el;
 };
@@ -836,7 +847,7 @@ function topbar() {
       ks ? 'kstore ' + u.kstore.latest.version : '', apt && ks ? ' · ' : '', apt ? K.plural(apt, 'paquet') : ''));
   }
   tb.append(h('button', { class: 'tb-btn', type: 'button', title: 'Rafraîchir', 'aria-label': 'Rafraîchir', onclick: () => K.refresh() }, K.icon('refresh-cw')),
-    h('span', { class: 'tb-lang' }, K.icon('globe', 'ico-sm'), K.langSelect('tb-lang-sel')),
+    h('span', { class: 'tb-lang' }, K.icon('globe', 'ico-sm'), K.langSelect('tb-lang-sel'), K.themeSelect('tb-lang-sel')),
     userMenu(),
     h('button', { class: 'tb-btn', type: 'button', title: 'Déconnexion', onclick: async () => {
       try { const r = await K.post('/api/logout'); K.draft = null; saveDraft(); location.href = r.redirect || '/'; } catch (e) { K.err(e); }

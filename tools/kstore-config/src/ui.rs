@@ -2,7 +2,7 @@
 //! X-Kstore-Token) ; aucune écriture de fichier par le serveur (ouverture et enregistrement par le navigateur), aucun
 //! accès réseau sortant. Les règles (validation, hash, chiffrement) restent dans le binaire.
 
-use crate::{crypto, regles};
+use crate::{crypto, en, regles};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -10,7 +10,20 @@ use tiny_http::{Header, Method, Response, Server};
 
 const PAGE: &str = include_str!("../ui/index.html");
 
-fn reponse(code: u16, corps: Value) -> Response<std::io::Cursor<Vec<u8>>> {
+/// Réponse JSON ; en anglais (en-tête X-Kstore-Lang: en), les champs « error » et « errors » sont traduits.
+fn reponse_l(code: u16, mut corps: Value, anglais: bool) -> Response<std::io::Cursor<Vec<u8>>> {
+    if anglais {
+        if let Some(Value::String(e)) = corps.get_mut("error") {
+            *e = en::traduire(e);
+        }
+        if let Some(Value::Array(l)) = corps.get_mut("errors") {
+            for x in l.iter_mut() {
+                if let Value::String(e) = x {
+                    *e = en::traduire(e);
+                }
+            }
+        }
+    }
     Response::from_data(serde_json::to_vec(&corps).unwrap())
         .with_status_code(code)
         .with_header(Header::from_bytes("Content-Type", "application/json; charset=utf-8").unwrap())
@@ -49,6 +62,8 @@ pub fn servir(port: u16, nav: bool) -> Result<(), String> {
             let _ = req.respond(r);
             continue;
         }
+        let anglais = req.headers().iter().any(|h| h.field.equiv("X-Kstore-Lang") && h.value.as_str().starts_with("en"));
+        let reponse = |code: u16, corps: Value| reponse_l(code, corps, anglais);
         let ok_jeton = req.headers().iter().any(|h| h.field.equiv("X-Kstore-Token") && h.value.as_str() == jeton);
         if !ok_jeton || req.method() != &Method::Post {
             let _ = req.respond(reponse(403, json!({"error": "jeton absent ou invalide"})));
@@ -73,7 +88,7 @@ pub fn servir(port: u16, nav: bool) -> Result<(), String> {
             }
             "/api/yaml" => {
                 let doc = b.get("doc").cloned().unwrap_or(Value::Null);
-                let entete = "# Fichier de configuration kstore (format kstore-config, version 1), créé par kstore-config.\n# Aucun secret en clair : section « secrets » chiffrée par phrase de passe (ou absente).\n";
+                let entete = en::entete_yaml(anglais);
                 match serde_norway::to_string(&doc) {
                     Ok(y) => reponse(200, json!({"text": format!("{entete}{y}"), "errors": val.erreurs(&doc)})),
                     Err(e) => reponse(400, json!({"error": e.to_string()})),

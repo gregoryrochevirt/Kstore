@@ -80,6 +80,15 @@ arrière automatique en cas d'échec.
 - Réseaux de management, de stockage et de réplication séparables ; schémas clairs du cluster et de son raccordement,
   qui suivent l'état réel.
 
+**Intégration VMware vCenter**
+- Le [plugin kstore pour vCenter](https://github.com/gregoryrochevirt/kstore-vcenter) (appliance séparée) gère kstore
+  depuis le vSphere Client : datastores NFS et VMFS (iSCSI), snapshots, capacité, bonnes pratiques ESXi, et
+  déploiement de kstore (nœud seul ou cluster HA) en VM ou sur des serveurs physiques par leur BMC.
+- Il utilise un **jeton d'API vSphere** dédié (*Accès & sécurité*) qui n'atteint que les datastores qu'il a créés ; le
+  reste de kstore lui est inaccessible. Les deux nœuds d'un cluster HA présentent le même certificat HTTPS.
+- L'ISO comporte un **emplacement de configuration** qu'un outil de déploiement remplit en place (sans reconstruire
+  l'ISO), et les cartes réseau peuvent être désignées par leur adresse MAC dans le fichier de configuration.
+
 **Exploitation**
 - Mises à jour des paquets Debian (liste, sécurité, blocage, journal apt en direct) et de kstore lui-même, avec
   contrôle SHA-256 et retour automatique à la version précédente si le contrôle de santé échoue. **Rien ne s'installe
@@ -98,6 +107,9 @@ arrière automatique en cas d'échec.
   les températures du processeur, de la carte et des disques, bip sur alerte grave. Sur toute autre machine ce service
   reste inactif.
 - Interface en **français et en anglais** (choix par utilisateur, langue du navigateur par défaut).
+- **Thèmes clair et sombre** : thème du système par défaut, suivi en direct ; sélecteur Automatique / Clair / Sombre
+  dans la barre du haut et sur la page de connexion, gardé par le navigateur ; thème posé avant le premier affichage
+  (aucun flash). L'assistant de configuration `kstore-config` et les documents HTML suivent les mêmes règles.
 
 ## Installation
 

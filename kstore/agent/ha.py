@@ -1481,7 +1481,7 @@ def status() -> dict:
             'disk': c['disk'], 'port_drbd': c['port_drbd'], 'port_ha': c['port_ha'], 'vgs': sorted(ha_vgs()),
             # agrégation : LUN des membres dans le groupe local de « kha », et tous connectés (None sans agrégat)
             'disk_extra': list(c.get('disk_extra') or []), 'agregat_ok': _agregat_ok(c),
-            'state_hash': state_hash(),
+            'state_hash': state_hash(), 'tls_sha256': _tls_empreinte(),
             # pour le schéma de la page HA (adresse de stockage du nœud, carte de réplication) — 2026-12-20
             'st_ip': (_adresses(c['iface']) or _conf_adresses(c['iface']) or [''])[0], 'rep_iface': rep,
             'rep_membres': next((list(e.get('interfaces') or []) for e in _conf_reseau() if e.get('name') == rep), []),
@@ -1723,7 +1723,7 @@ def _status_n3(c: dict, st: dict) -> dict:
            'vips': {r: f'{v}/{c["prefix"]}' for r, v in c['vips'].items()}, 'propre': own,
            'iface': c['iface'], 'mgmt_iface': c['mgmt_iface'], 'local_ip': c['local_ip'], 'mgmt_ip': c['mgmt_ip'],
            'disk': c['disk'], 'disk_b': c['disk_b'], 'port_drbd': c['port_drbd'], 'port_ha': c['port_ha'],
-           'vgs': sorted(ha_vgs()), 'state_hash': state_hash(),
+           'vgs': sorted(ha_vgs()), 'state_hash': state_hash(), 'tls_sha256': _tls_empreinte(),
            'st_ip': (_adresses(c['iface']) or _conf_adresses(c['iface']) or [''])[0], 'rep_iface': rep,
            'rep_membres': next((list(e.get('interfaces') or []) for e in _conf_reseau() if e.get('name') == rep), []),
            'mgmt_net': _reseau_mgmt(c), 'rep_net': _reseau_rep(c, rep),
@@ -1883,6 +1883,11 @@ def _bundle() -> dict:
         # réplication (V1, 1.7.1) : clé SSH de la source, cibles appairées, clé d'hôte et sources de la réception ;
         # le nœud qui reprend un volume (ou la réception) continue les réplications sans nouvel appairage
         b['repl'] = r
+    from . import system
+    if os.path.exists(system.INTEGRATION):
+        # intégration vCenter (origines autorisées en cadre) : clé absente tant qu'elle n'a jamais été réglée (même
+        # empreinte que les versions précédentes, comme les réglages DRBD)
+        b['vsphere'] = system.integration_lire() or {'origines': []}
     if os.path.exists(DRBD_REGLAGES):
         # réglages DRBD communs au cluster ; clé absente tant qu'ils n'ont jamais été modifiés (même empreinte que les
         # versions précédentes : pas de recopie en boucle pendant une mise à jour nœud par nœud)
@@ -1897,7 +1902,29 @@ def state_hash() -> str:
 def export_state() -> dict:
     if state()['role'] != 'active':
         raise PlanError('seul le nœud actif exporte l\'état')
-    return dict(_bundle(), hash=state_hash())
+    b = dict(_bundle(), hash=state_hash())
+    # certificat de l'interface (hors empreinte de l'état : son changement est annoncé à part, champ « tls » du
+    # battement de kstore-ha, pour qu'un pair d'une version précédente ne recopie pas l'état en boucle)
+    try:
+        from . import system
+        t = system.tls_paquet(_cle_cluster())
+        if t:
+            b['tls'] = t
+    except Exception as e:
+        log(f'haute disponibilité : certificat non joint à la copie de l\'état : {e}')
+    return b
+
+
+def _tls_empreinte() -> str | None:
+    from . import system
+    try:
+        return system.tls_empreinte()
+    except Exception:
+        return None
+
+
+def _cle_cluster() -> bytes:
+    return (read(KEY) or '').strip().encode()
 
 
 def store_state(b: dict) -> dict:
@@ -1960,6 +1987,22 @@ def store_state(b: dict) -> dict:
     if isinstance(b.get('repl'), dict):
         from . import repl
         repl.recevoir(b['repl'])
+    if isinstance(b.get('vsphere'), dict):
+        from . import system
+        try:
+            recu = b['vsphere'].get('origines') or []
+            if system.integration_lire() != {'origines': recu}:
+                system.integration_ecrire(recu)
+                log('haute disponibilité : origines de l\'intégration vCenter reçues du pair')
+        except PlanError as e:
+            log(f'haute disponibilité : intégration vCenter reçue refusée : {e}')
+    if isinstance(b.get('tls'), dict):
+        from . import system
+        try:
+            if system.tls_recevoir(b['tls'], _cle_cluster()):
+                log('haute disponibilité : certificat de l\'interface reçu du pair (même empreinte sur les nœuds)')
+        except PlanError as e:
+            log(f'haute disponibilité : certificat reçu du pair refusé : {e}')
     if isinstance(b.get('drbd'), dict):
         g = drbd_valider(b['drbd'])
         if not os.path.exists(DRBD_REGLAGES) or g != drbd_reglages():

@@ -176,8 +176,12 @@ def effacer_membre(disque: str):
 
 # --------------------------------------------------------------------------------------------- lecture LVM / md / zfs
 def _num(v):
+    """Nombre d'un rapport (lvs/vgs en json_std, zfs -p) : entier si la valeur est entière, sinon décimal. Un
+    décimal déjà converti par le JSON (data_percent 0.43) reste décimal : int() le tronquerait à 0."""
     if v in (None, ''):
         return None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
     try:
         return int(v)
     except (TypeError, ValueError):

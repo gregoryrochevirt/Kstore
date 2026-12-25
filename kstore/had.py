@@ -397,6 +397,22 @@ def volontaire(l: dict, proc: dict, en_cours: bool, cede: bool, coupe: bool, pai
     return any(p.get('vol') or p.get('maint') or p.get('cede') or p.get('coupe') for p in pairs)
 
 
+TLS_REESSAI = 60      # s entre deux copies demandées pour le seul certificat (copie refusée : pas de boucle serrée)
+_tls_essai = [0.0]
+
+
+def tls_a_recopier(tls_pair: str | None, l: dict, maintenant: float | None = None) -> bool:
+    """Certificat de l'interface différent de celui du nœud qui porte la configuration (intégration vCenter : même
+    empreinte sur l'IP flottante après une bascule). Un pair d'une version précédente n'annonce pas « tls » : rien."""
+    if not tls_pair or not l.get('tls_sha256') or tls_pair == l.get('tls_sha256'):
+        return False
+    t = time.time() if maintenant is None else maintenant
+    if t - _tls_essai[0] < TLS_REESSAI:
+        return False
+    _tls_essai[0] = t
+    return True
+
+
 def pair_pret(l: dict, p: dict, vivant: bool) -> bool:
     """Le pair peut reprendre le service (mêmes conditions que la bascule volontaire, plus son agrégat complet)."""
     return (vivant and p.get('role') == 'passive' and not p.get('maint') and p.get('disk') == 'UpToDate'
@@ -488,7 +504,8 @@ class Demon:
             d = l.get('drbd', {})
             m = {'k': 'hb', 'role': l.get('role'), 'maint': l.get('maintenance'), 'gen': l.get('gen'),
                  'auto': l.get('auto'), 'was_active': l.get('was_active'), 'cede': self.cede,
-                 'disk': d.get('disk'), 'hash': l.get('state_hash'), 'vip': f"{self.c['vip']}/{self.c['prefix']}",
+                 'disk': d.get('disk'), 'hash': l.get('state_hash'), 'tls': l.get('tls_sha256'),
+                 'vip': f"{self.c['vip']}/{self.c['prefix']}",
                  # raccordement du pair, affiché sur le schéma de la page HA (2026-12-20)
                  'iface': l.get('iface'), 'mgmt_iface': l.get('mgmt_iface'), 'rep_iface': l.get('rep_iface'),
                  'st_ip': l.get('st_ip'), 'since': l.get('since'), 'liens': l.get('liens'),
@@ -722,7 +739,7 @@ class Demon:
         if vivant and p.get('role') == 'active':
             if l.get('was_active'):     # l'ancien actif redémarré voit le pair actif : il reste passif pour de bon
                 self.local = agent('ha.seen_active')
-            if p.get('hash') and p.get('hash') != l.get('state_hash'):
+            if (p.get('hash') and p.get('hash') != l.get('state_hash')) or tls_a_recopier(p.get('tls'), l):
                 b = self.demander_etat()
                 if b:
                     self.local = agent('ha.store', {'bundle': b}) and agent('ha.status')
@@ -821,7 +838,7 @@ class Demon:
         if e['pair_vivant'] and pres.get('kha', {}).get('role') == 'active' and e['moi'].get('kha', {}).get('role') != 'active':
             if l.get('was_active'):
                 self.local = agent('ha.seen_active')
-            if p.get('hash') and p.get('hash') != l.get('state_hash'):
+            if (p.get('hash') and p.get('hash') != l.get('state_hash')) or tls_a_recopier(p.get('tls'), l):
                 b = self.demander_etat()
                 if b:
                     agent('ha.store', {'bundle': b}, timeout=1800)
@@ -1498,7 +1515,7 @@ class DemonN3(Demon):
             maintenant = time.time()
             m = {'k': 'hb', 'mode': 'n3', 'tt': maintenant, 'role': l.get('role'), 'maint': l.get('maintenance'),
                  'gen': l.get('gen'), 'auto': l.get('auto'), 'was_active': l.get('was_active'), 'hash': l.get('state_hash'),
-                 'vips': l.get('vips'), 'iface': l.get('iface'), 'mgmt_iface': l.get('mgmt_iface'),
+                 'tls': l.get('tls_sha256'), 'vips': l.get('vips'), 'iface': l.get('iface'), 'mgmt_iface': l.get('mgmt_iface'),
                  'rep_iface': l.get('rep_iface'), 'st_ip': l.get('st_ip'), 'mgmt_ip': self.c['mgmt_ip'],
                  'since': l.get('since'), 'liens': l.get('liens'), 'roles': l.get('roles'), 'rep_membres': l.get('rep_membres'),
                  'res': {r: {k: x.get(k) for k in ('role', 'auto', 'gen', 'since')} |
@@ -1639,7 +1656,7 @@ class DemonN3(Demon):
             if l.get('was_active'):
                 self.local = agent('ha.seen_active')
             h = self.hb[porteur].get('hash')
-            if h and h != l.get('state_hash'):
+            if (h and h != l.get('state_hash')) or tls_a_recopier(self.hb[porteur].get('tls'), l):
                 b = self.etat_de(porteur)
                 if b:
                     agent('ha.store', {'bundle': b}, timeout=1800)

@@ -3,7 +3,9 @@ jetons d'API nominatifs. Rôles : admin > operator > reader.
 
 - admin    : tout ;
 - operator : partages NFS/SMB, ACL, quotas, snapshots (pas de disques, volumes, AD, réseau, système) ;
-- reader   : lecture seule.
+- reader   : lecture seule ;
+- vsphere  : jetons d'API seulement (intégration vCenter) : routes /api/v1/vsphere/* (datastores « vs-… », leurs
+             accès et snapshots) et rien d'autre (kstore/api/vsphere.py).
 """
 from __future__ import annotations
 
@@ -26,7 +28,12 @@ from fastapi import HTTPException, Request, Response
 from . import db
 
 ROLES = {'reader': 1, 'operator': 2, 'admin': 3}
-LIBELLES = {'reader': 'Lecture', 'operator': 'Opérateur', 'admin': 'Administrateur'}
+# rôle hors hiérarchie, réservé aux jetons d'API : aucun droit sur les routes « need(...) », portée limitée par
+# portee_vsphere() aux routes de l'intégration vCenter
+ROLE_VSPHERE = 'vsphere'
+ROLES_JETON = (*ROLES, ROLE_VSPHERE)
+PREFIXE_VSPHERE = '/api/v1/vsphere/'
+LIBELLES = {'reader': 'Lecture', 'operator': 'Opérateur', 'admin': 'Administrateur', 'vsphere': 'vSphere (stockage)'}
 COOKIE = 'kstore_session'
 IDLE = 30 * 60
 MAX_AGE = 12 * 3600
@@ -347,12 +354,19 @@ def token_user(tok: str) -> User | None:
 
 
 # ---------------------------------------------------------------------------------------------- dépendances
+def portee_vsphere(path: str) -> bool:
+    """Routes ouvertes à un jeton vsphere : /api/v1/vsphere/* sauf le réglage d'intégration (admin)."""
+    return path.startswith(PREFIXE_VSPHERE) and not path.startswith(PREFIXE_VSPHERE + 'integration')
+
+
 def current(request: Request, response: Response) -> User:
     authz = request.headers.get('authorization', '')
     if authz.lower().startswith('bearer '):
         u = token_user(authz[7:].strip())
         if not u:
             raise HTTPException(401, 'jeton invalide ou expiré')
+        if u.role == ROLE_VSPHERE and not portee_vsphere(request.url.path):
+            raise HTTPException(403, 'jeton vSphere : limité aux routes /api/v1/vsphere/')
         return u
     p = unsign(request.cookies.get(COOKIE))
     now = int(time.time())

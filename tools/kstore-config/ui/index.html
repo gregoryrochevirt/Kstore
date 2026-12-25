@@ -2,18 +2,36 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
+<script>
+// Thème posé avant le premier rendu (pas de flash) : préférence auto|light|dark, auto = thème du système.
+(function () {
+  var p = 'auto';
+  try { p = localStorage.getItem('kstore-config.theme') || 'auto'; } catch (e) { p = 'auto'; }
+  if (p !== 'light' && p !== 'dark') p = 'auto';
+  var d = document.documentElement, sombre = false;
+  try { sombre = window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { sombre = false; }
+  d.setAttribute('data-theme-pref', p);
+  d.setAttribute('data-theme', p === 'auto' ? (sombre ? 'dark' : 'light') : p);
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kstore-config</title>
 <style>
-:root { --bg:#151b21; --bg2:#1b232b; --card:#212b35; --line:#33414e; --txt:#e6edf3; --mut:#9fb0bf; --acc:#49afd9;
-        --ok:#5eb715; --warn:#efc006; --err:#f35e44; --font: "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif; }
+:root, html[data-theme="dark"] { color-scheme: dark;
+        --bg:#151b21; --bg2:#1b232b; --card:#212b35; --line:#33414e; --txt:#e6edf3; --mut:#9fb0bf; --acc:#49afd9;
+        --ok:#5eb715; --warn:#efc006; --err:#f35e44; --hdr:#0f1419; --inp:#0f1419; --pre:#0f1419; --obj:rgba(255,255,255,.02);
+        --pri:#0072a3; --pri-txt:#e6edf3; --font: "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif; }
+html[data-theme="light"] { color-scheme: light;
+        --bg:#fafafa; --bg2:#ffffff; --card:#e8f1f6; --line:#dddddd; --txt:#21333b; --mut:#565656; --acc:#0072a3;
+        --ok:#2f7a00; --warn:#b35a00; --err:#c21d00; --hdr:#ffffff; --inp:#ffffff; --pre:#f4f6f7; --obj:rgba(0,0,0,.02);
+        --pri:#0072a3; --pri-txt:#ffffff; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--txt); font: 14px/1.45 var(--font); }
-header { display:flex; align-items:center; gap:14px; padding:10px 18px; background:#0f1419; border-bottom:1px solid var(--line); }
+header { display:flex; align-items:center; gap:14px; padding:10px 18px; background:var(--hdr); border-bottom:1px solid var(--line); }
 header .logo { font-weight:700; font-size:18px; } header .logo b { color:var(--acc); }
 header .sp { flex:1; } header .v { color:var(--mut); font-size:12px; }
 button, .btn { background:var(--bg2); color:var(--txt); border:1px solid var(--line); border-radius:4px; padding:6px 12px; font:inherit; cursor:pointer; }
-button:hover { border-color:var(--acc); } button.pri { background:#0072a3; border-color:#0072a3; } button.dan { color:var(--err); }
+button:hover { border-color:var(--acc); } button.pri { background:var(--pri); border-color:var(--pri); color:var(--pri-txt); } button.dan { color:var(--err); }
 main { display:grid; grid-template-columns: 220px 1fr 420px; min-height: calc(100vh - 52px); }
 nav { background:var(--bg2); border-right:1px solid var(--line); padding:10px 0; }
 nav a { display:block; padding:8px 18px; color:var(--txt); text-decoration:none; border-left:3px solid transparent; }
@@ -25,15 +43,15 @@ h2 { margin:0 0 4px; font-size:18px; } p.lead { color:var(--mut); margin:0 0 14p
 .f { display:grid; grid-template-columns: 220px 1fr; gap:6px 12px; align-items:start; margin:6px 0; }
 .f > label { padding-top:6px; color:var(--mut); } .f > label code { color:var(--txt); font-size:12px; }
 header select { width:auto; } header button, header .btn { white-space:nowrap; }
-input[type=text], input[type=number], input[type=password], select, textarea { width:100%; background:#0f1419; color:var(--txt);
+input[type=text], input[type=number], input[type=password], select, textarea { width:100%; background:var(--inp); color:var(--txt);
   border:1px solid var(--line); border-radius:3px; padding:6px 8px; font: 13px/1.35 ui-monospace, "DejaVu Sans Mono", monospace; }
 textarea { min-height:56px; } input:focus, select:focus, textarea:focus { outline:none; border-color:var(--acc); }
-.obj { border:1px solid var(--line); border-radius:4px; padding:8px 12px; margin:4px 0; background:rgba(255,255,255,.02); }
+.obj { border:1px solid var(--line); border-radius:4px; padding:8px 12px; margin:4px 0; background:var(--obj); }
 .item { border:1px solid var(--line); border-left:3px solid var(--acc); border-radius:4px; padding:6px 10px; margin:6px 0; }
 .item .hd { display:flex; justify-content:space-between; align-items:center; color:var(--mut); font-size:12px; }
 .hint { color:var(--mut); font-size:12px; margin-top:2px; }
 .errs { list-style:none; padding:0; margin:0; } .errs li { color:var(--err); padding:3px 0; border-bottom:1px solid var(--line); font-size:13px; }
-.okmsg { color:var(--ok); } pre { white-space:pre-wrap; word-break:break-all; background:#0f1419; border:1px solid var(--line);
+.okmsg { color:var(--ok); } pre { white-space:pre-wrap; word-break:break-all; background:var(--pre); border:1px solid var(--line);
   padding:8px; border-radius:4px; font-size:12px; max-height:55vh; overflow:auto; }
 .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0; }
 .note { border-left:3px solid var(--acc); background:var(--card); padding:8px 12px; margin:10px 0; color:var(--txt); }
@@ -45,13 +63,14 @@ textarea { min-height:56px; } input:focus, select:focus, textarea:focus { outlin
 <body>
 <header>
   <span class="logo"><b>k</b>store-config</span>
-  <span class="v">@@VERSION@@ · hors ligne · AGPL-3.0-or-later</span>
+  <span class="v">@@VERSION@@ · <span data-t="hors ligne">hors ligne</span> · AGPL-3.0-or-later</span>
   <span class="sp"></span>
   <button id="b-new" data-t="Nouveau">Nouveau</button>
   <label class="btn"><span data-t="Ouvrir…">Ouvrir…</span><input id="b-open" type="file" accept=".yaml,.yml,.json" hidden></label>
   <button id="b-save" class="pri" data-t="Enregistrer (YAML)">Enregistrer (YAML)</button>
   <button id="b-json" data-t="Enregistrer (JSON)">Enregistrer (JSON)</button>
-  <select id="lang" aria-label="langue"><option value="fr">Français</option><option value="en">English</option></select>
+  <select id="theme" aria-label="Thème" data-ta="Thème"><option value="auto" data-t="Thème : auto">Thème : auto</option><option value="light" data-t="Clair">Clair</option><option value="dark" data-t="Sombre">Sombre</option></select>
+  <select id="lang" aria-label="Langue" data-ta="Langue"><option value="fr">Français</option><option value="en">English</option></select>
   <button id="b-quit" class="dan" data-t="Quitter">Quitter</button>
 </header>
 <main>
@@ -79,7 +98,24 @@ const EN = { 'Nouveau': 'New', 'Ouvrir…': 'Open…', 'Enregistrer (YAML)': 'Sa
   'Chiffrer dans le fichier': 'Encrypt into the file', 'Déchiffrer': 'Decrypt', 'Retirer les secrets': 'Remove the secrets',
   'Les mots de passe diffèrent.': 'Passwords differ.', 'Hash calculé.': 'Hash computed.', 'Secrets chiffrés dans le fichier.': 'Secrets encrypted into the file.',
   'Fichier fermé : vous pouvez fermer cet onglet.': 'Application stopped: you can close this tab.', 'référence': 'reference', 'valeur': 'value',
-  'utilisateur': 'user' };
+  'utilisateur': 'user', 'hors ligne': 'offline', 'Thème': 'Theme', 'Langue': 'Language', 'Thème : auto': 'Theme: auto', 'Clair': 'Light',
+  'Sombre': 'Dark', 'défaut : ': 'default: ', 'secrets : ': 'secrets: ', 'nouveau': 'new',
+  'Lu par l\'assistant de l\'ISO : langue, clavier, disque système (miroir sur 2 disques), installation sans question.':
+    'Read by the ISO installer: language, keyboard, system disk (mirror on 2 disks), unattended installation.',
+  'Nom d\'hôte (15 caractères, minuscules), fuseau horaire, serveurs NTP.': 'Hostname (15 characters, lowercase), time zone, NTP servers.',
+  'Réseau de management simple (DHCP / IP fixe / VLAN) OU document réseau complet de la page Réseau.':
+    'Simple management network (DHCP / static IP / VLAN) OR full network document from the Network page.',
+  'Compte admin local de secours : hash scrypt du mot de passe ; TOTP enrôlé à la première connexion.':
+    'Local emergency admin account: scrypt password hash; TOTP enrolled at first sign-in.',
+  'Compte console kstore-ops (installation seulement) : hash du mot de passe, clés SSH.': 'kstore-ops console account (installation only): password hash, SSH keys.',
+  'Keycloak (OIDC) et jonction Active Directory (mot de passe dans les secrets).': 'Keycloak (OIDC) and Active Directory join (password in the secrets).',
+  'Création ou jonction d\'un cluster actif / passif ou actif / actif.': 'Create or join an active / passive or active / active cluster.',
+  'État désiré : RAID, pools ZFS, LVM, volumes, partages NFS / SMB, iSCSI, NVMe/TCP, utilisateurs, quotas, snapshots, services, syslog.':
+    'Desired state: RAID, ZFS pools, LVM, volumes, NFS / SMB shares, iSCSI, NVMe/TCP, users, quotas, snapshots, services, syslog.',
+  'Premier démarrage : autoriser l\'effacement des disques par le plan de stockage.': 'First boot: allow the storage plan to wipe disks.',
+  'Jamais en clair : chiffrés par une phrase de passe (AES-256-GCM, scrypt), comme dans kstore.':
+    'Never in clear text: encrypted with a passphrase (AES-256-GCM, scrypt), as in kstore.',
+  'Commentaire et provenance du fichier.': 'File comment and origin.' };
 const tr = (s) => (LANG === 'en' && EN[s]) || s;
 const SECTIONS = [
   ['install', 'Installation', 'Lu par l\'assistant de l\'ISO : langue, clavier, disque système (miroir sur 2 disques), installation sans question.'],
@@ -106,7 +142,7 @@ const LIB = { hostname: 'Nom d\'hôte', timezone: 'Fuseau horaire', ntp: 'Serveu
   iface: 'Interface de stockage', mgmt_iface: 'Interface de management', disk: 'Disque répliqué', layout: 'Disposition', level: 'Niveau', size_gib: 'Taille (Gio)' };
 
 async function api(url, body) {
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Kstore-Token': JETON }, body: JSON.stringify(body || {}) });
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Kstore-Token': JETON, 'X-Kstore-Lang': LANG }, body: JSON.stringify(body || {}) });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
   return j;
@@ -152,7 +188,7 @@ function champ(s, obj, key, required) {
   if (base.pattern) hint.push(base.pattern);
   if (base.minimum !== undefined || base.maximum !== undefined) hint.push((base.minimum ?? '') + ' … ' + (base.maximum ?? ''));
   if (base.format) hint.push(base.format);
-  if (def !== undefined && def !== null) hint.push('défaut : ' + JSON.stringify(def));
+  if (def !== undefined && def !== null) hint.push(tr('défaut : ') + JSON.stringify(def));
   const zone = el('div');
   const present = obj[key] !== undefined && obj[key] !== null;
   if ((opt || !required) && (base.type === 'object' || base.properties || base.type === 'array' && ref(base.items || {}).properties)) {
@@ -245,7 +281,7 @@ function dico(o, vs) {
       vv.addEventListener('input', () => { o[k] = vv.value; change(); });
       box.append(el('div', { class: 'row' }, kv, vv, el('button', { class: 'dan', onclick: () => { delete o[k]; dessine(); change(); } }, tr('Retirer'))));
     }
-    box.append(el('button', { onclick: () => { o['nouveau' + Object.keys(o).length] = ''; dessine(); change(); } }, '+ ' + tr('Ajouter')));
+    box.append(el('button', { onclick: () => { o[tr('nouveau') + Object.keys(o).length] = ''; dessine(); change(); } }, '+ ' + tr('Ajouter')));
   };
   dessine();
   return box;
@@ -266,7 +302,7 @@ function dessiner() {
   const f = document.getElementById('form');
   f.innerHTML = '';
   const [k, t, lead] = SECTIONS.find((x) => x[0] === CUR);
-  f.append(el('h2', { text: tr(t) }), el('p', { class: 'lead', text: lead }));
+  f.append(el('h2', { text: tr(t) }), el('p', { class: 'lead', text: tr(lead) }));
   if (k === 'secrets') return secrets(f);
   if (k === 'admin') f.append(adminHash());
   const ps = SCHEMA.properties[k];
@@ -323,7 +359,7 @@ function secrets(f) {
         } catch (e) { msg.textContent = e.message; }
       } }, tr('Déchiffrer')),
       el('button', { class: 'dan', onclick: () => { delete DOC.secrets; SECRETS = { chap: {}, user_passwords: {} }; dessiner(); change(); } }, tr('Retirer les secrets')), msg),
-    el('div', { class: 'note warn', text: DOC.secrets ? 'secrets : ' + DOC.secrets.cipher + ' / ' + DOC.secrets.kdf : tr('non défini') }));
+    el('div', { class: 'note warn', text: DOC.secrets ? tr('secrets : ') + DOC.secrets.cipher + ' / ' + DOC.secrets.kdf : tr('non défini') }));
 }
 
 function nettoie(d) { return JSON.parse(JSON.stringify(d)); }
@@ -353,11 +389,29 @@ document.getElementById('b-open').addEventListener('change', async (e) => {
 document.getElementById('b-save').onclick = async () => { const r = await verifier(); if (r) telecharger(NOMFICHIER, r.text, 'application/yaml'); };
 document.getElementById('b-json').onclick = () => telecharger(NOMFICHIER.replace(/\.ya?ml$/, '.json'), JSON.stringify(nettoie(DOC), null, 1) + '\n', 'application/json');
 document.getElementById('b-quit').onclick = async () => { await api('/api/quit').catch(() => null); document.body.innerHTML = '<p style="padding:30px">' + tr('Fichier fermé : vous pouvez fermer cet onglet.') + '</p>'; };
+function traduire() {
+  document.documentElement.lang = LANG;
+  document.querySelectorAll('[data-t]').forEach((x) => { x.textContent = tr(x.dataset.t); });
+  document.querySelectorAll('[data-ta]').forEach((x) => { x.setAttribute('aria-label', tr(x.dataset.ta)); });
+}
 const ls = document.getElementById('lang'); ls.value = LANG;
-ls.addEventListener('change', () => { LANG = ls.value; document.documentElement.lang = LANG; document.querySelectorAll('[data-t]').forEach((x) => { x.textContent = tr(x.dataset.t); }); dessiner(); });
+ls.addEventListener('change', () => { LANG = ls.value; traduire(); if (SCHEMA) { dessiner(); verifier(); } });
+// Thème : Auto (suit le système en direct) / Clair / Sombre, mémorisé dans localStorage.
+const CLE_THEME = 'kstore-config.theme', MQ = window.matchMedia('(prefers-color-scheme: dark)');
+function lirePref() { try { const p = localStorage.getItem(CLE_THEME); return p === 'light' || p === 'dark' ? p : 'auto'; } catch (e) { return 'auto'; } }
+function poserTheme(p) {
+  const d = document.documentElement;
+  d.setAttribute('data-theme-pref', p);
+  d.setAttribute('data-theme', p === 'auto' ? (MQ.matches ? 'dark' : 'light') : p);
+}
+const th = document.getElementById('theme'); th.value = lirePref();
+th.addEventListener('change', () => { try { localStorage.setItem(CLE_THEME, th.value); } catch (e) { /* stockage indisponible : choix non mémorisé */ } poserTheme(th.value); });
+const suivreSysteme = () => { if (th.value === 'auto') poserTheme('auto'); };
+if (MQ.addEventListener) MQ.addEventListener('change', suivreSysteme); else MQ.addListener(suivreSysteme);
+poserTheme(th.value);
+traduire();
 (async () => {
   SCHEMA = await api('/api/schema');
-  document.querySelectorAll('[data-t]').forEach((x) => { x.textContent = tr(x.dataset.t); });
   nouveau();
 })();
 </script>

@@ -39,8 +39,8 @@
 
 /* sélecteur de langue discret, en haut à droite de la carte de connexion / de l'assistant de premier démarrage */
 .login-card { position: relative; }
-.login-lang { position: absolute; top: 0; right: 0; }
-.login-lang-head { margin-left: auto; }
+.login-lang { position: absolute; top: 0; right: 0; display: flex; gap: 6px; }
+.login-lang-head { margin-left: auto; display: flex; gap: 6px; }
 .login-lang select, .login-lang-head select { width: auto; min-width: 0; height: 28px; padding: 2px 24px 2px 8px; font-size: 12px; }
 /* page HA : étapes de la maintenance (entrée / sortie, arrêt du cluster), sous les schémas (2026-12-24) */
 .ha-schema .ha-etapes { margin-top: 16px; padding: 12px 16px; background: #1b2730; border: 1px solid #33434f;
@@ -61,3 +61,10 @@
 .ha-schema .ha-etapes .et-ok .et-etat { color: var(--ok); }
 .ha-schema .ha-etapes .et-ko .et-etat, .ha-schema .ha-etapes .et-ko .et-detail { color: var(--ko); }
 .ha-schema .ha-etapes .et-detail { color: var(--sous); font-size: 13px; overflow-wrap: anywhere; }
+
+/* thème clair (1.7.2, html[data-theme="light"] posé par static/theme.js) */
+html[data-theme="light"] .net-draft { background: #fff4e2; border-color: #d39a45; }
+html[data-theme="light"] .net-draft .pb-title { color: #5e3500; }
+html[data-theme="light"] .net-draft .pb-item { color: #5e3500; background: rgba(156, 88, 0, .10); }
+html[data-theme="light"] .pkg-check { accent-color: #0072a3; }
+html[data-theme="light"] .ha-schema .ha-etapes { background: #f6f8f9; border-color: #dbe2e6; }

@@ -191,6 +191,8 @@ OPS = {
     'selfupdate.start': (True, lambda a: system.selfupdate_start(_str(a, 'path', 300), _str(a, 'sha256', 64))),
     'tls.install': (True, lambda a: system.tls_install(_str(a, 'cert', 200_000), _str(a, 'key', 50_000))),
     'tls.selfsigned': (True, lambda a: system.tls_selfsigned(force=bool(a.get('force')))),
+    # intégration vCenter : origines autorisées à afficher l'interface dans un cadre (kstore/vsphere.py)
+    'vsphere.integration': (True, lambda a: system.integration_ecrire(a.get('origines'))),
     'host.set': (True, lambda a: system.host_set(a.get('hostname'), a.get('timezone'), a.get('ntp'))),
     'ha.reseau': (True, lambda a: ha.reseau(a.get('params') or {}, a['_actor'])),
     'ha.remplacer': (True, lambda a: ha.remplacer(a.get('params') or {}, a['_actor'])),

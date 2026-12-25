@@ -39,7 +39,7 @@
       K.field('Identifiant', user), K.field('Mot de passe', pw), K.field('Code TOTP', totp, 'Les 6 chiffres affichés par l\'application d\'authentification.'), go);
       const erreur = q.get('erreur');
       el.append(h('div', { class: 'auth-wrap' }, brandSide(), h('div', { class: 'auth-main' }, h('div', { class: 'auth-card login-card' },
-        K.langSelect ? h('div', { class: 'login-lang' }, K.langSelect()) : null,
+        K.langSelect ? h('div', { class: 'login-lang' }, K.langSelect(), K.themeSelect()) : null,
         h('h1', {}, 'Connexion'),
         h('p', { class: 'lead' }, 'Administration de ', h('b', { class: 'txt' }, K.setup.hostname || 'kstore'), '.'),
         erreur ? K.note('Échec de la connexion' + (q.get('detail') ? ' : ' + q.get('detail') : ' (' + erreur + ')'), 'danger') : null,
@@ -64,7 +64,7 @@
         h('div', { class: 'setup-brand' }, h('img', { src: LOGO(), alt: '' }), h('span', { class: 'word' }, h('b', {}, 'k'), 'store'),
           h('span', { class: 'host-chip' }, K.icon('server', 'ico-sm'), K.setup.hostname || '')),
         h('section', { class: 'card setup-card' }, h('div', { class: 'card-head' }, K.icon('wand-sparkles'), h('h2', { class: 'card-title' }, 'Assistant de premier démarrage'),
-          K.langSelect ? h('div', { class: 'login-lang-head' }, K.langSelect()) : null),
+          K.langSelect ? h('div', { class: 'login-lang-head' }, K.langSelect(), K.themeSelect()) : null),
           h('div', { class: 'wiz' }, steps, main))));
 
       function cadre(titre, lead, body) {

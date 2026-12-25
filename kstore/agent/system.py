@@ -400,7 +400,7 @@ def _tls_perms(key, cert):
     os.chmod(cert, 0o644)
 
 
-def tls_install(cert_pem: str, key_pem: str):
+def _tls_controler(cert_pem: str, key_pem: str):
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
     if len(cert_pem) > 200_000 or len(key_pem) > 50_000:
@@ -413,13 +413,130 @@ def tls_install(cert_pem: str, key_pem: str):
     pub = lambda k: k.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     if pub(certs[0].public_key()) != pub(key.public_key()):
         raise PlanError('la clé privée ne correspond pas au certificat')
+
+
+def _tls_ecrire(cert_pem: str, key_pem: str):
+    _tls_controler(cert_pem, key_pem)
     os.makedirs(TLS_DIR, exist_ok=True)
     write_atomic(f'{TLS_DIR}/cert.pem.new', cert_pem)
     write_atomic(f'{TLS_DIR}/key.pem.new', key_pem, 0o600)
     _tls_perms(f'{TLS_DIR}/key.pem.new', f'{TLS_DIR}/cert.pem.new')
     os.replace(f'{TLS_DIR}/key.pem.new', f'{TLS_DIR}/key.pem')
     os.replace(f'{TLS_DIR}/cert.pem.new', f'{TLS_DIR}/cert.pem')
+
+
+
+def tls_install(cert_pem: str, key_pem: str):
+    _tls_ecrire(cert_pem, key_pem)
     # plus de redémarrage de kstore-api : l'API recharge le certificat à chaud (kstore/api/main.py, tls_recharger)
+
+
+# --------------------------------------------------------------------------------------------- certificat commun en HA
+# Le plugin vCenter épingle l'empreinte SHA-256 du certificat présenté sur l'IP flottante : les nœuds d'un cluster
+# présentent le même certificat. Le nœud qui porte la configuration (actif) fait foi : son certificat et sa clé partent
+# avec la copie de l'état (kstore/agent/ha.py, export_state), la clé chiffrée (AES-256-GCM) par une clé tirée de la clé
+# partagée du cluster (/etc/kstore/ha.key) ; le pair l'écrit et redémarre son interface (tls_recevoir).
+_empreinte_cache: dict = {}
+
+
+def empreinte_pem(pem: str | None) -> str | None:
+    """Empreinte SHA-256 « AA:BB:… » (majuscules) du premier certificat d'un PEM."""
+    import hashlib
+    import ssl
+    if not pem or '-----BEGIN CERTIFICATE-----' not in pem:
+        return None
+    try:
+        bloc = pem[pem.index('-----BEGIN CERTIFICATE-----'):]
+        bloc = bloc[:bloc.index('-----END CERTIFICATE-----') + len('-----END CERTIFICATE-----')] + '\n'
+        der = ssl.PEM_cert_to_DER_cert(bloc)
+    except ValueError:
+        return None
+    return ':'.join(f'{b:02X}' for b in hashlib.sha256(der).digest())
+
+
+def tls_empreinte() -> str | None:
+    """Empreinte du certificat de l'interface (mise en cache selon le fichier : lue à chaque état HA). Clé du cache :
+    chemin, inode, date et taille — un certificat remplacé (os.replace, nouvel inode) dans le même tic d'horloge que
+    l'ancien n'est pas confondu avec lui."""
+    f = f'{TLS_DIR}/cert.pem'
+    try:
+        st = os.stat(f)
+    except OSError:
+        return None
+    m = (f, st.st_ino, st.st_mtime_ns, st.st_size)
+    if _empreinte_cache.get('m') != m:
+        _empreinte_cache.update(m=m, e=empreinte_pem(read(f)))
+    return _empreinte_cache.get('e')
+
+
+def _cle_tls_ha(cle_ha: bytes) -> bytes:
+    import hashlib
+    return hashlib.sha256(b'kstore-ha-tls-v1|' + cle_ha).digest()
+
+
+def tls_paquet(cle_ha: bytes) -> dict | None:
+    """Certificat + clé privée chiffrée pour le pair ; None sans certificat."""
+    import base64
+    import secrets as _s
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    cert, key = read(f'{TLS_DIR}/cert.pem'), read(f'{TLS_DIR}/key.pem')
+    if not cert or not key or not cle_ha:
+        return None
+    nonce = _s.token_bytes(12)
+    chiffre = AESGCM(_cle_tls_ha(cle_ha)).encrypt(nonce, key.encode(), b'kstore-tls')
+    return {'cert': cert, 'key_gcm': base64.b64encode(nonce + chiffre).decode(), 'sha256': empreinte_pem(cert)}
+
+
+def tls_recevoir(p: dict, cle_ha: bytes, redemarrer: bool = True) -> bool:
+    """Pair : certificat reçu du nœud qui fait foi. Rien si l'empreinte est déjà la même ; sinon contrôle (clé
+    déchiffrée, correspondance clé / certificat), écriture et redémarrage de l'interface. Rend True si changé."""
+    import base64
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    if not isinstance(p, dict) or not isinstance(p.get('cert'), str) or not isinstance(p.get('key_gcm'), str):
+        raise PlanError('certificat du pair : paquet invalide')
+    e = empreinte_pem(p['cert'])
+    if not e:
+        raise PlanError('certificat du pair : PEM invalide')
+    if e == tls_empreinte():
+        return False
+    try:
+        brut = base64.b64decode(p['key_gcm'], validate=True)
+        key = AESGCM(_cle_tls_ha(cle_ha)).decrypt(brut[:12], brut[12:], b'kstore-tls').decode()
+    except (ValueError, InvalidTag):
+        raise PlanError('certificat du pair : clé privée illisible (clé du cluster différente ?)')
+    _tls_ecrire(p['cert'], key)
+    if redemarrer:
+        run(['systemd-run', '--on-active=2', 'systemctl', 'restart', 'kstore-api.service'], check=False)
+    return True
+
+
+# --------------------------------------------------------------------------------------------- intégration vCenter
+# Origines autorisées à afficher l'interface dans un cadre (vCenter enregistrés) : fichier lu par kstore-api (en-têtes),
+# recopié au pair en HA (kstore/agent/ha.py). Absent = intégration jamais réglée (aucun cadre autorisé).
+INTEGRATION = '/etc/kstore/vsphere.json'
+
+
+def integration_lire() -> dict | None:
+    raw = read(INTEGRATION)
+    if not raw:
+        return None
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def integration_ecrire(origines) -> dict:
+    from ..vsphere import VsErreur, valider_origines
+    try:
+        o = valider_origines(origines)
+    except VsErreur as e:
+        raise PlanError(e.message)
+    d = {'origines': o}
+    write_atomic(INTEGRATION, json.dumps(d, indent=1, sort_keys=True) + '\n', 0o644)
+    return d
 
 
 # --------------------------------------------------------------------------------------------- identité de la machine

@@ -219,7 +219,9 @@ def seal(poweroff: bool):
                # réplication hors site (1.7.0) : clés SSH de la machine, appairages et jetons propres à chaque copie
                '/etc/kstore/repl', '/var/lib/kstore-agent/repl', '/var/lib/kstore-agent/maintenance.json',
                # fichier de configuration du premier démarrage (1.7.0) : relu par chaque copie de l'OVA
-               f'{VAR}/config-firstboot.json', '/etc/kstore/install-config.yaml', '/etc/kstore/install-config.pass']
+               f'{VAR}/config-firstboot.json', '/etc/kstore/install-config.yaml', '/etc/kstore/install-config.pass',
+               # intégration vCenter : origines des vCenter de la machine de construction
+               '/etc/kstore/vsphere.json']
     retirer += glob.glob('/etc/ssh/ssh_host_*') + glob.glob('/home/*/.ssh/authorized_keys') + \
         glob.glob('/root/.ssh/authorized_keys') + glob.glob('/var/lib/kstore-agent/netplan-avant*')
     for p in retirer:

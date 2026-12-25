@@ -6,6 +6,7 @@
 //! depuis le schéma publié, validation par les mêmes règles que kstore.
 
 mod crypto;
+mod en;
 mod installer;
 mod regles;
 mod ui;
@@ -13,7 +14,7 @@ mod ui;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-const AIDE: &str = "kstore-config 1.7.1 — fichier de configuration de kstore (AGPL-3.0-or-later)
+const AIDE: &str = "kstore-config 1.7.2 — fichier de configuration de kstore (AGPL-3.0-or-later)
 
 Usage :
   kstore-config [ui] [--port N] [--no-browser]   interface locale (formulaires par section)
@@ -64,11 +65,13 @@ fn main() -> ExitCode {
                 "to-json" => println!("{}", serde_json::to_string_pretty(&doc).unwrap()),
                 "installer-env" => print!("{}", installer::env(&doc, &erreurs)),
                 _ => {
+                    // sortie en français par défaut, en anglais sous LANG=en* (LC_ALL / LC_MESSAGES prioritaires)
+                    let en = en::cli_en();
                     if erreurs.is_empty() {
-                        println!("{} : valide", a[1]);
+                        println!("{}", if en { format!("{}: valid", a[1]) } else { format!("{} : valide", a[1]) });
                     }
                     for e in &erreurs {
-                        eprintln!("{e}");
+                        eprintln!("{}", if en { en::traduire(e) } else { e.clone() });
                     }
                 }
             }

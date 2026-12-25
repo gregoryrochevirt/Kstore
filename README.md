@@ -78,6 +78,15 @@ rollback if something fails.
 - Management, storage and replication networks can be separated; clear diagrams of the cluster and of its cabling
   follow the live state.
 
+**VMware vCenter integration**
+- The [kstore vCenter Plugin](https://github.com/gregoryrochevirt/kstore-vcenter) (separate appliance) manages kstore
+  from the vSphere Client: NFS and VMFS (iSCSI) datastores, snapshots, capacity, ESXi best practices, and deployment
+  of kstore (single node or HA cluster) as VMs or on physical servers through their BMC.
+- It uses a dedicated **vSphere API token** (*Access & security*) that only reaches the datastores it created; the
+  rest of kstore stays out of its reach. Both nodes of an HA cluster present the same HTTPS certificate.
+- The ISO has a **configuration slot** that a deployment tool fills in place (no ISO rebuild), and network cards can
+  be designated by MAC address in the configuration file.
+
 **Operations**
 - Updates of Debian packages (list, security, hold, live apt log) and of kstore itself, with SHA-256 check and
   automatic return to the previous version if the health check fails. **Nothing is ever installed automatically.**
@@ -95,6 +104,9 @@ rollback if something fails.
 - **QNAP TS-x59 Pro / Pro+** support: front LCD and buttons, status and bay LEDs, fan control from CPU / board / disk
   temperatures, buzzer on critical alerts. On any other machine this service stays inactive.
 - Web interface in **English and French** (per-user choice, browser language by default).
+- **Light and dark themes**: system theme by default, followed live; Automatic / Light / Dark selector in the top bar
+  and on the sign-in page, remembered by the browser; the theme is applied before the first paint (no flash). The
+  configuration assistant `kstore-config` and the HTML documents follow the same rules.
 
 ## Installation
 

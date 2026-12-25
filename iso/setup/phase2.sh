@@ -101,5 +101,9 @@ d-i partman-partitioning/confirm_write_new_label boolean true
 EOF
   debconf-set-selections $D/raid.cfg
 fi
+# chargeur de démarrage sur le ou les disques choisis : « default » (preseed) désigne le premier disque vu par le
+# noyau, qui n'est pas forcément le disque système (ordre d'énumération variable, disque le plus petit choisi en
+# installation automatique). Sur un disque de données vierge, grub-installer échouait (« Can't read partition table »).
+debconf-set grub-installer/bootdev "$D1${D2:+ $D2}"
 echo "phase2 : terminée" >&2
 exit 0

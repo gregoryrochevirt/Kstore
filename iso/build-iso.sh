@@ -140,11 +140,14 @@ if [ "$PROFIL" = kstore ]; then
   # assistant : scripts, questions FR/EN, binaire kstore-config, fichier de configuration facultatif ; setup.cfg =
   # preseed.cfg sans les réponses que pose l'assistant (langue, clavier, fuseau, réseau, nom, mot de passe, disque)
   mkdir -p "$TRAVAIL/kstore/setup"
-  install -m 0755 "$ICI/setup/phase1.sh" "$ICI/setup/phase2.sh" "$ICI/setup/late.sh" "$TRAVAIL/kstore/setup/"
+  install -m 0755 "$ICI/setup/phase1.sh" "$ICI/setup/phase2.sh" "$ICI/setup/late.sh" "$ICI/setup/macs.sh" "$ICI/setup/slot.sh" "$TRAVAIL/kstore/setup/"
   python3 "$ICI/setup/textes.py" "$TRAVAIL/kstore/setup/kstore-setup.templates"
   install -m 0755 "$KCBIN" "$TRAVAIL/kstore/kstore-config"
   [ -n "$CONFIG" ] && install -m 0644 "$CONFIG" "$TRAVAIL/kstore/kstore-config.yaml"
   [ -n "$CONFIG_PASS" ] && install -m 0644 "$CONFIG_PASS" "$TRAVAIL/kstore/kstore-config.pass"
+  # emplacement de configuration (iso/setup/slot.sh) : 1 Mio, magie puis octets nuls, réécrit en place par un outil
+  # de déploiement dans une copie de l'ISO (aucune reconstruction, amorçage intact)
+  { printf 'KSTORE-CONFIG-SLOT-V1\n'; head -c $((1048576 - 22)) /dev/zero; } > "$TRAVAIL/kstore/config-slot.bin"
   python3 - "$TRAVAIL/preseed.cfg" "$TRAVAIL/setup.cfg" <<'PY'
 import re, sys
 src, dst = sys.argv[1:3]

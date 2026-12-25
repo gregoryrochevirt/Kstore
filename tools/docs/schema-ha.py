@@ -8,7 +8,14 @@ Deux schémas SVG inline, page autonome (aucune ressource externe) :
 Charte : captures de NSX telles que reprises par automation (styles.css, reseau.css).
 Le SVG est dessiné à l'échelle 1:1 (largeur = viewBox) : les tailles de police écrites ici sont les tailles réelles.
 
-Usage : python3 tools/docs/schema-ha.py   (écrit docs/ha-actif-passif.html)
+Page autonome (2026-12-25) : thème clair et sombre (préférence Auto / Clair / Sombre, Auto suit le système en
+direct, mémorisée dans localStorage « kstore-doc.theme »), textes en français et en anglais (sélecteur FR / EN,
+défaut : langue du navigateur, mémorisé dans « kstore-doc.lang »). Les deux langues sont embarquées : la
+traduction anglaise vient de kstore/api/static/i18n/en.json (comme l'interface) complétée par DOC_EN ; la
+génération échoue si un texte visible n'a pas de traduction. Le thème et les langues ne concernent que la page
+autonome : pages/ha-schema.css et pages/ha-schema.js (intégrés à l'interface) restent produits comme avant.
+
+Usage : python3 tools/docs/schema-ha.py   (écrit docs/ha-actif-passif.html, pages/ha-schema.css et pages/ha-schema.js)
 """
 from html import escape
 from pathlib import Path
@@ -1287,7 +1294,7 @@ def js_integre(cartes):
         .replace("setup.querySelectorAll('.situations .btn')", "setup.querySelectorAll('.situations .hs-btn')")
     corps = js.strip()[len('(function () {'):-len('})();')]
     # langue de l'interface (2026-12-20) : textes du schéma traduits à l'affichage par K.t (dictionnaire
-    # static/i18n/en.json) ; la page de doc autonome docs/ha-actif-passif.html reste en français
+    # static/i18n/en.json) ; la page de doc autonome a son propre sélecteur FR / EN (page_doc, 2026-12-25)
     import re
     corps = re.sub(r'\.textContent = ([^;]+);', r'.textContent = T(\1);', corps)
     live = re.sub(r'\.textContent = ([^;]+);', r'.textContent = T(\1);', JS_LIVE)
@@ -1304,10 +1311,302 @@ def js_integre(cartes):
             '  K.haSchema = function (live) {\n    const racine = document.createElement(\'div\');\n'
             '    racine.className = \'ha-schema\';\n    racine.innerHTML = HTML;' + trad + corps + live + '    return racine;\n  };\n})();\n')
 
+# ------------------------------------------------------------------- thèmes clair / sombre (2026-12-25)
+# Sombre = valeurs historiques (inchangées). Clair = charte Clarity / NSX claire : fond #fafafa / #ffffff, texte
+# #21333b, traits #8c9ba5, accent #0072a3 ; textes en contraste AA sur blanc.
+# Variables déjà dans :root : seule la valeur claire est donnée ici.
+THEME_CLAIR = {
+    '--page': '#fafafa', '--carte': '#ffffff', '--trait-carte': '#d7dee3', '--fond-schema': '#ffffff',
+    '--bord-schema': '#c9d2d8', '--lien': '#8c9ba5', '--boite': '#ffffff', '--boite-bord': '#8c9ba5',
+    '--disque': '#eef2f5', '--disque-bord': '#6b7c87', '--ico': '#314351', '--titre': '#21333b', '--corps': '#314351',
+    '--sous': '#4f616d', '--label': '#4f616d', '--on': '#0072a3', '--ok': '#3c8500', '--ko': '#c92100',
+    '--warn': '#c25400', '--off': '#5f6f79', '--bouton': '#0072a3',
+}
+# Couleurs écrites en dur dans CSS / CSS_LIVE : remplacées par une variable (valeur sombre = la couleur d'origine).
+LITTERAUX = {
+    '#000': ('--topbar', '#25333d'), '#2a343b': ('--topbar-sep', '#4b5b66'), '#c5ccd1': ('--topbar-doc', '#dce3e8'),
+    '#2f3c46': ('--ombre1', '#e1e6ea'), 'rgba(0,0,0,.35)': ('--ombre2', 'rgba(0,0,0,.08)'),
+    '#62a420': ('--ico-c2', '#3c8500'), 'rgba(74,174,217,.12)': ('--btn-survol', 'rgba(0,114,163,.08)'),
+    '#fff': ('--focus', '#0072a3'), '#0e1a20': ('--btn-actif-t', '#ffffff'),
+    '#1b2730': ('--expl', '#f4f7f9'), '#33434f': ('--expl-bord', '#c9d2d8'), '#2c3d46': ('--td-bord', '#dde3e7'),
+    '#3a4b58': ('--filet', '#c9d2d8'), '#d9e9f2': ('--ip', '#12425c'), '#dff3fb': ('--clair', '#004f73'),
+    '#ff8f7c': ('--ko-t', '#c21d00'), '#f2b066': ('--warn-t', '#9a4800'), '#49afd9': ('--ouvrir', '#0072a3'),
+    'rgba(73, 175, 217, .18)': ('--ouvrir-survol', 'rgba(0,114,163,.12)'), '#9fd57a': ('--ok-t', '#2f6f00'),
+    '#8fd0ec': ('--on-t', '#00669a'), 'rgba(73,175,217,.14)': ('--pill-on', 'rgba(0,114,163,.10)'),
+    '#6fbfe2': ('--net-st', '#0072a3'), '#b39cf0': ('--net-mg', '#6a3fc8'), '#f476c4': ('--net-rp', '#b8187a'),
+    '#fbd3ec': ('--flux-rp', '#6e0c49'), '#a9dcf2': ('--st-t', '#005a82'), '#f9b3dd': ('--rp-t', '#9c1468'),
+    'rgba(111,191,226,.14)': ('--pill-st', 'rgba(0,114,163,.08)'), '#d3c6f7': ('--mg-t', '#5a32b0'),
+}
+
+
+def theme_css(css):
+    """Couleurs en dur → variables (hors bloc :root) ; :root reçoit leurs valeurs sombres d'origine."""
+    import re
+    i = css.index(':root {')
+    j = css.index('}', i)
+    tete, racine, reste = css[:i], css[i:j], css[j:]
+    for lit, (var, _) in LITTERAUX.items():
+        motif = re.escape(lit) + (r'(?![0-9a-fA-F])' if lit.startswith('#') else '')
+        reste = re.sub(motif, f'var({var})', reste)
+    if ':root {' in css:
+        ajout = ''.join(f'\n  {v}: {lit};' for lit, (v, _) in LITTERAUX.items())
+        racine = racine.rstrip() + ajout + '\n'
+    return tete + racine + reste
+
+
+def theme_css_live(css):
+    import re
+    for lit, (var, _) in LITTERAUX.items():
+        css = re.sub(re.escape(lit) + (r'(?![0-9a-fA-F])' if lit.startswith('#') else ''), f'var({var})', css)
+    return css
+
+
+def bloc_clair(sel):
+    vals = dict(THEME_CLAIR)
+    vals.update({v: c for v, c in LITTERAUX.values()})
+    return sel + ' {\n  color-scheme: light;' + ''.join(f'\n  {k}: {v};' for k, v in vals.items()) + '\n}\n'
+
+
+# Page autonome seulement : sélecteurs thème / langue dans la barre du haut (toujours sombre, comme Clarity).
+CSS_DOC = """
+html { color-scheme: dark; }
+html[data-theme="light"] { color-scheme: light; }
+html.i18n-attente body { visibility: hidden; }
+.topbar .produit { color: #e9ecef; }
+.reglages { margin-left: auto; display: flex; gap: 18px; align-items: center; }
+.choix { display: inline-flex; align-items: center; gap: 0; }
+.choix-lib { color: #dce3e8; font-size: 12px; margin-right: 8px; }
+.chx { font: 500 12px/1 var(--font); height: 28px; padding: 0 12px; border: 1px solid #8c9ba5; margin-left: -1px;
+  background: transparent; color: #e9ecef; cursor: pointer; }
+.chx:first-of-type { border-radius: 3px 0 0 3px; margin-left: 0; } .chx:last-of-type { border-radius: 0 3px 3px 0; }
+.chx:hover { background: rgba(255,255,255,.1); }
+.chx:focus-visible { outline: 2px solid #49afd9; outline-offset: 1px; position: relative; }
+.chx[aria-pressed="true"] { background: #49afd9; border-color: #49afd9; color: #0e1a20; }
+"""
+
+# En tête du <head>, juste après le charset : thème et langue posés sur <html> avant le premier rendu (pas de flash).
+JS_TETE = """(function () {
+  var R = document.documentElement, t = null, l = null;
+  try { t = localStorage.getItem('kstore-doc.theme'); l = localStorage.getItem('kstore-doc.lang'); } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = 'auto';
+  var sombre = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  R.setAttribute('data-theme', t === 'auto' ? (sombre ? 'dark' : 'light') : t);
+  R.setAttribute('data-theme-pref', t);
+  if (l !== 'fr' && l !== 'en') l = String(navigator.language || '').toLowerCase().indexOf('fr') === 0 ? 'fr' : 'en';
+  R.setAttribute('lang', l);
+  if (l === 'en') R.classList.add('i18n-attente');
+})();"""
+
+# Après le script des schémas : ses écouteurs de clic passent avant ceux-ci, la traduction suit donc chaque situation.
+JS_DOC = """
+(function () {
+  var EN = __I18N__, R = document.documentElement;
+  var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function lit(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function ecrit(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  var pref = lit('kstore-doc.theme'); if (pref !== 'light' && pref !== 'dark') pref = 'auto';
+  var lang = R.getAttribute('lang') === 'en' ? 'en' : 'fr';
+  function theme() {
+    R.setAttribute('data-theme', pref === 'auto' ? (mq && mq.matches ? 'dark' : 'light') : pref);
+    R.setAttribute('data-theme-pref', pref);
+    document.querySelectorAll('[data-theme-choix]').forEach(function (b) {
+      b.setAttribute('aria-pressed', b.getAttribute('data-theme-choix') === pref ? 'true' : 'false');
+    });
+  }
+  if (mq) {
+    var suit = function () { if (pref === 'auto') theme(); };
+    if (mq.addEventListener) mq.addEventListener('change', suit); else if (mq.addListener) mq.addListener(suit);
+  }
+  function tr(s) {
+    if (lang !== 'en') return s;
+    var k = s.replace(/\\s+/g, ' ').trim();
+    if (!Object.prototype.hasOwnProperty.call(EN, k)) return s;
+    var m = /^(\\s*)[\\s\\S]*?(\\s*)$/.exec(s);
+    return m[1] + EN[k] + m[2];
+  }
+  // texte d'origine (français) gardé sur chaque nœud : rebasculer en FR le rend tel quel
+  function source(o, cle, val) {
+    var g = o[cle];
+    return g && val === g[1] ? g[0] : val;
+  }
+  function langue() {
+    var tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null), n;
+    while ((n = tw.nextNode())) {
+      var p = n.parentNode && n.parentNode.nodeName.toLowerCase();
+      if (p === 'script' || p === 'style' || !n.nodeValue.trim()) continue;
+      var src = source(n, '__ksFr', n.nodeValue), out = tr(src);
+      n.__ksFr = [src, out];
+      if (n.nodeValue !== out) n.nodeValue = out;
+    }
+    document.querySelectorAll('[aria-label], [title]').forEach(function (e) {
+      ['aria-label', 'title'].forEach(function (a) {
+        if (!e.hasAttribute(a)) return;
+        var cle = '__ksFr_' + a, src = source(e, cle, e.getAttribute(a)), out = tr(src);
+        e[cle] = [src, out];
+        if (e.getAttribute(a) !== out) e.setAttribute(a, out);
+      });
+    });
+    var ts = source(document, '__ksFrTitre', document.title), to = tr(ts);
+    document.__ksFrTitre = [ts, to]; document.title = to;
+    R.setAttribute('lang', lang);
+    document.querySelectorAll('[data-lang-choix]').forEach(function (b) {
+      b.setAttribute('aria-pressed', b.getAttribute('data-lang-choix') === lang ? 'true' : 'false');
+    });
+    R.classList.remove('i18n-attente');
+  }
+  document.querySelectorAll('[data-theme-choix]').forEach(function (b) {
+    b.addEventListener('click', function () { pref = b.getAttribute('data-theme-choix'); ecrit('kstore-doc.theme', pref); theme(); });
+  });
+  document.querySelectorAll('[data-lang-choix]').forEach(function (b) {
+    b.addEventListener('click', function () { lang = b.getAttribute('data-lang-choix'); ecrit('kstore-doc.lang', lang); langue(); });
+  });
+  document.querySelectorAll('#ha-doc .btn').forEach(function (b) { b.addEventListener('click', langue); });
+  theme();
+  langue();
+})();
+"""
+
+REGLAGES = ('<div class="reglages">'
+            '<div class="choix" role="group" aria-label="Thème"><span class="choix-lib">Thème</span>'
+            '<button class="chx" type="button" data-theme-choix="auto" aria-pressed="true">Auto</button>'
+            '<button class="chx" type="button" data-theme-choix="light" aria-pressed="false">Clair</button>'
+            '<button class="chx" type="button" data-theme-choix="dark" aria-pressed="false">Sombre</button></div>'
+            '<div class="choix" role="group" aria-label="Langue"><span class="choix-lib">Langue</span>'
+            '<button class="chx" type="button" data-lang-choix="fr" aria-pressed="true">FR</button>'
+            '<button class="chx" type="button" data-lang-choix="en" aria-pressed="false">EN</button></div></div>')
+
+# Textes absents de en.json (ou à formuler autrement pour la page de doc).
+DOC_EN = {
+    'kstore — haute disponibilité actif / passif': 'kstore — active / passive high availability',
+    'Documentation': 'Documentation',
+    'actif / actif avec témoin': 'active / active with witness',
+    'à 3 nœuds': 'with 3 nodes',
+    'Page générée par tools/docs/schema-ha.py': 'Page generated by tools/docs/schema-ha.py',
+    'Thème': 'Theme', 'Clair': 'Light', 'Sombre': 'Dark', 'Langue': 'Language',
+    "Deux serveurs kstore travaillent en équipe : l'un sert les données, l'autre en garde une copie exacte et prend le relais si besoin. Les utilisateurs ne voient qu'une seule adresse.":
+        'Two kstore servers work as a team: one serves the data, the other keeps an exact copy and takes over when '
+        'needed. Users only ever see one address.',
+    "Deux serveurs kstore travaillent en même temps : chacun sert ses propres données (A ou B) et garde une copie exacte de celles de l'autre. Un témoin, 3e machine, les départage si l'un ne répond plus.":
+        "Two kstore servers work at the same time: each serves its own data (A or B) and keeps an exact copy of the "
+        "other's. A witness, a third machine, breaks the tie if one of them stops responding.",
+    'Trois serveurs kstore travaillent en même temps : chacun sert ses propres données (A, B ou C) et garde une copie exacte de celles de son voisin. Sans témoin : la majorité (deux serveurs sur trois) décide.':
+        "Three kstore servers work at the same time: each serves its own data (A, B or C) and keeps an exact copy of "
+        "its neighbor's. No witness: the majority (two servers out of three) decides.",
+    "3 nœuds : la réplication passe par un switch (trois nœuds sur le même réseau non routé), avec un ou plusieurs ports par nœud (agrégat). Chaque nœud garde la copie des données du précédent : une panne d'un nœud est reprise par son voisin, une panne de deux nœuds gèle le dernier (il ne sert rien plutôt que de servir des données douteuses).":
+        "3 nodes: replication goes through a switch (three nodes on the same non-routed network), with one or more "
+        "ports per node (aggregate). Each node keeps the copy of the previous node's data: a single node failure is "
+        "taken over by its neighbor, a two-node failure freezes the last one (it serves nothing rather than serve "
+        "doubtful data).",
+    "Management et stockage sont toujours deux interfaces différentes ; chacun peut être un port ou un VLAN créé par kstore (numéro et carte au choix dans l'assistant). L'adresse flottante est toujours dans le réseau de stockage, jamais dans celui du management : kstore refuse sinon.":
+        'Management and storage are always two different interfaces; each can be a port or a VLAN created by kstore '
+        '(number and NIC chosen in the wizard). The floating address is always in the storage network, never in the '
+        'management network: kstore refuses otherwise.',
+    "La réplication (bond1) n'est pas routée : deux câbles directs entre les nœuds, sans switch. Le setup vaut en physique comme en VM sur n'importe quel hyperviseur : chaque VM kstore sur un hôte différent, sur le disque local de son hôte.":
+        "Replication (bond1) is not routed: two direct cables between the nodes, no switch. The setup works on "
+        "physical hardware as well as in VMs on any hypervisor: each kstore VM on a different host, on its host's "
+        "local disk.",
+}
+
+# Textes techniques, identiques dans les deux langues (adresses, interfaces, noms de nœuds…).
+TECHNIQUE = r'^[\d\s./·:+=,()\-]*$|^(?:kstore|kstore-01[abc]|eth\d(?:\.\d+)?|bond1|FR|EN|Auto|Management|VLAN \d+|A|B|C|' \
+            r'[ABC] · [\d.]+|eth\d(?:\.\d+)? · [\d.]+|bond1 · [\d.]+|VLAN \d+ · [\d./]+|[\d.]+ · [\d.]+|' \
+            r'VLAN \d+ · eth\d\.\d+|eth\d\.\d+ · VLAN \d+|= eth1 \+ eth2|[ABC] \(kstore-01[abc]\))$'
+
+
+def textes_page(html):
+    """Textes visibles (nœuds texte, aria-label, title) de la page, espaces normalisés."""
+    from html.parser import HTMLParser
+    import re
+    vus = []
+
+    class P(HTMLParser):
+        saute = 0
+
+        def handle_starttag(self, tag, attrs):
+            if tag in ('script', 'style'):
+                self.saute += 1
+            for k, v in attrs:
+                if k in ('aria-label', 'title') and v:
+                    vus.append(v)
+
+        def handle_endtag(self, tag):
+            if tag in ('script', 'style'):
+                self.saute -= 1
+
+        def handle_data(self, d):
+            if not self.saute:
+                vus.append(d)
+    P(convert_charrefs=True).feed(html)
+    return [re.sub(r'\s+', ' ', x).strip() for x in vus if x.strip()]
+
+
+def textes_dynamiques():
+    out = []
+    for sit in (SITUATIONS, SITUATIONS_AA, SITUATIONS_N3):
+        for v in sit.values():
+            out += [v[1], v[2]]
+    for mode in sim_doc().values():
+        for e in mode.values():
+            out += [v for v in (e.get('t') or {}).values() if v]
+    import re
+    return [re.sub(r'\s+', ' ', x).strip() for x in out if x.strip()]
+
+
+def traductions(textes):
+    import json
+    import re
+    d = json.loads((RACINE / 'kstore' / 'api' / 'static' / 'i18n' / 'en.json').read_text(encoding='utf-8'))
+    exact, motifs = d.get('exact', {}), []
+    for src, out in d.get('patterns', []):
+        try:
+            motifs.append((re.compile(src), out))
+        except re.error:
+            pass
+
+    def en(fr, prof=0):
+        if fr in DOC_EN:
+            return DOC_EN[fr]
+        if fr in exact:
+            return exact[fr]
+        if prof < 3:
+            for rx, out in motifs:
+                m = rx.fullmatch(fr)
+                if m:
+                    return re.sub(r'\{(\d+)\}', lambda g: en(m.group(int(g.group(1))), prof + 1) or m.group(int(g.group(1))), out)
+        return None
+    carte, manque = {}, []
+    for t in dict.fromkeys(textes):
+        e = en(t)
+        if e is not None and re.search(r'[àâçéèêëîïôûùœ]', e, re.I):
+            e = None                     # motif de en.json qui n'a traduit qu'une partie : texte à mettre dans DOC_EN
+        if e is not None:
+            if e != t:
+                carte[t] = e
+        elif not re.fullmatch(TECHNIQUE, t):
+            manque.append(t)
+    if manque:
+        raise SystemExit('Textes sans traduction anglaise (à ajouter dans DOC_EN) :\n' + '\n'.join(repr(x) for x in manque))
+    return carte
+
+
+def page_doc():
+    """Page autonome docs/ha-actif-passif.html : page() + thèmes + FR / EN."""
+    import json
+    p = page()
+    p = p.replace('<style>' + CSS, '<style>' + theme_css(CSS) + bloc_clair('html[data-theme="light"]') + CSS_DOC, 1)
+    p = p.replace('<meta charset="utf-8">\n', '<meta charset="utf-8">\n<script>' + JS_TETE + '</script>\n', 1)
+    p = p.replace('<span class="doc">Documentation</span></div>', '<span class="doc">Documentation</span>' + REGLAGES + '</div>', 1)
+    carte = traductions(textes_page(p) + textes_dynamiques())
+    js = JS_DOC.replace('__I18N__', json.dumps(carte, ensure_ascii=False, sort_keys=True).replace('</', '<\\/'))
+    return p.replace('</script>\n</body>', '</script>\n<script>' + js + '</script>\n</body>', 1)
+
+
 if __name__ == '__main__':
-    OUT.write_text(page(), encoding='utf-8')
+    OUT.write_text(page_doc(), encoding='utf-8')
     p = page(inline=False)
     cartes = p[p.index('<section class="carte">'):p.rindex('</section>') + len('</section>')].replace('class="btn"', 'class="hs-btn"')
-    (PAGES / 'ha-schema.css').write_text('/* Généré par tools/docs/schema-ha.py — ne pas modifier à la main. */\n' + css_confine(CSS) + CSS_LIVE, encoding='utf-8')
+    (PAGES / 'ha-schema.css').write_text('/* Généré par tools/docs/schema-ha.py — ne pas modifier à la main. */\n' + css_confine(theme_css(CSS)) + theme_css_live(CSS_LIVE)
+                                     + '/* thème clair : html[data-theme="light"] posé par static/theme.js */\n'
+                                     + bloc_clair('html[data-theme="light"] .ha-schema'), encoding='utf-8')
     (PAGES / 'ha-schema.js').write_text(js_integre(cartes), encoding='utf-8')
     print(OUT, PAGES / 'ha-schema.css', PAGES / 'ha-schema.js')
