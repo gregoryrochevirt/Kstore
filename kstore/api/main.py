@@ -35,6 +35,51 @@ app.include_router(vsphere.router)      # intégration vCenter, /api/v1/vsphere 
 OPERATOR_SECTIONS = {'nfs_exports', 'smb_shares', 'quotas', 'user_quotas', 'snapshot_policies'}
 
 
+# Alias /api/v1/… des routes d'administration (convention commune des applis locales, socle-administration-applis
+# § 3.4, 1.7.5) : réécriture du chemin avant le routage ; les routes historiques restent servies. Préfixes, du plus
+# long au plus court ; /api/v1/vsphere, /api/v1/setup, /api/v1/me et /api/v1/auth/methods sont des routes propres.
+ALIAS_V1 = (
+    ('/api/v1/auth/login', '/api/login/local'), ('/api/v1/auth/logout', '/api/logout'),
+    ('/api/v1/system/tls', '/api/tls'), ('/api/v1/system/host', '/api/host'), ('/api/v1/system/power', '/api/reboot'),
+    ('/api/v1/system', '/api/host'),
+    ('/api/v1/updates/upload', '/api/updates/kstore/upload'), ('/api/v1/updates', '/api/updates'),
+    ('/api/v1/config/schema', '/api/config/file/schema'), ('/api/v1/config/preview', '/api/config/file/preview'),
+    ('/api/v1/config/apply', '/api/config/file/apply'), ('/api/v1/config/revisions', '/api/revisions'),
+    ('/api/v1/config/export', '/api/config/export'),
+    ('/api/v1/logs/syslog', '/api/syslog'), ('/api/v1/logs/bundle', '/api/support/bundle'),
+    ('/api/v1/access', '/api/access'), ('/api/v1/alerts', '/api/alerts'), ('/api/v1/audit', '/api/audit'),
+    ('/api/v1/about', '/api/about'),
+)
+
+
+def chemin_v1(path: str) -> str:
+    for v1, ancien in ALIAS_V1:
+        if path == v1 or path.startswith(v1 + '/'):
+            return ancien + path[len(v1):]
+    return path
+
+
+class AliasV1:
+    def __init__(self, app_):
+        self.app = app_
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] == 'http' and scope['path'].startswith('/api/v1/'):
+            neuf = chemin_v1(scope['path'])
+            if neuf != scope['path']:
+                scope = dict(scope, path=neuf, raw_path=neuf.encode())
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(AliasV1)
+
+
+@app.exception_handler(auth.Refus)
+def _refus(request: Request, exc: auth.Refus):
+    # messages communs des appliances : texte français + clé de traduction (socle-appliances-acces-admin § 4)
+    return JSONResponse({'detail': exc.detail, 'key': exc.key}, status_code=exc.status_code)
+
+
 def ip(request: Request) -> str:
     return request.client.host if request.client else '?'
 
@@ -122,7 +167,7 @@ def setup_status():
 def setup_start(request: Request, body: dict = Body(...)):
     auth.throttle(ip(request))
     if db.q('SELECT 1 FROM local_admin LIMIT 1'):
-        raise HTTPException(409, 'un compte admin local existe déjà')
+        raise auth.Refus(409, 'enrol.deja_fait')
     pending = db.get_setting('pending-admin')
     if pending and body.get('username') is not None:
         # compte défini par le fichier de configuration : ses identifiant et mot de passe remplacent le code
@@ -142,7 +187,7 @@ def setup_start(request: Request, body: dict = Body(...)):
     if not code or not secrets.compare_digest(code, given):
         auth.fail(ip(request))
         db.audit('?', ip(request), 'setup.start', '', result='code refusé')
-        raise HTTPException(401, 'code d\'enrôlement invalide (affiché sur la console : kstore-ctl enroll-code)')
+        raise auth.Refus(401, 'enrol.code_faux')
     tok = secrets.token_urlsafe(24)
     sec = auth.totp_new()
     _setup[tok] = {'totp': sec, 'exp': time.time() + 900}
@@ -152,38 +197,179 @@ def setup_start(request: Request, body: dict = Body(...)):
 
 @app.post('/api/setup/finish')
 def setup_finish(request: Request, response: Response, body: dict = Body(...)):
+    """Contrat d'avant 1.7.5 (assistant 1.7.4, plugin kstore-vcenter) : création du compte en un appel."""
     s = _setup.get(str(body.get('setup_token', '')))
     if not s or s['exp'] < time.time():
-        raise HTTPException(400, 'session d\'enrôlement expirée')
+        raise auth.Refus(400, 'enrol.expire')
     pending = s.get('pending')
+    pw = None
     if pending:
         user, pw_hash = pending['username'], pending['pw_hash']
     else:
         user = str(body.get('username', 'kstore-admin'))
         pw = str(body.get('password', ''))
-        if not re.fullmatch(r'[a-z][a-z0-9_-]{2,31}', user):
-            raise HTTPException(400, 'identifiant : minuscules, 3 à 32 caractères')
-        if len(pw) < 12:
-            raise HTTPException(400, 'mot de passe : 12 caractères minimum')
+        _verifier_compte(user, pw)
         pw_hash = auth.hash_password(pw)
     # double authentification facultative (1.7.4) : « totp_enabled » false = compte sans TOTP (défaut true : contrat
     # de l'API d'avant 1.7.4 inchangé)
     avec_totp = body.get('totp_enabled', True) is not False
     if avec_totp and not auth.totp_check(s['totp'], str(body.get('totp', '')), user + ':setup'):
-        raise HTTPException(400, 'code TOTP incorrect : vérifier l\'heure du téléphone')
-    if avec_totp:
-        db.write_secret(f'totp-{user}', s['totp'])
-    auth.marquer_sans_totp(user, not avec_totp)
+        raise auth.Refus(400, 'auth.totp_faux')
+    _creer_admin(request, response, user, pw_hash, s['totp'] if avec_totp else None, pw,
+                 'fichier de configuration' if pending else 'assistant')
+    return {'ok': True}
+
+
+def _verifier_compte(user: str, pw: str, pw2: str | None = None):
+    if not re.fullmatch(auth.IDENTIFIANT, user):
+        raise auth.Refus(400, 'compte.identifiant')
+    if len(pw) < 12:
+        raise auth.Refus(400, 'compte.mdp_court')
+    if len(pw) > 128 or any(c in pw for c in ':\n\r'):
+        raise HTTPException(400, 'mot de passe : 128 caractères au plus, sans « : » ni retour à la ligne')
+    if pw2 is not None and pw != pw2:
+        raise auth.Refus(400, 'compte.mdp_differents')
+
+
+def console_compte(pw: str | None, qui: str) -> str:
+    """Compte console kstore-ops (1.7.5) : même mot de passe que le compte administrateur créé par l'assistant web ou
+    changé dans « Mon compte », bannière réécrite (le code d'enrôlement disparaît) ; opération du moteur root."""
+    try:
+        r = agent.call('console.account', {'password': pw}, actor=qui, timeout=30)
+        return str((r or {}).get('detail') or 'compte console mis à jour')
+    except agent.AgentError as e:
+        return f'compte console inchangé ({e})'
+
+
+def _creer_admin(request: Request, response: Response, user: str, pw_hash: str, totp_secret: str | None,
+                 pw: str | None, origine: str) -> User:
+    if db.q('SELECT 1 FROM local_admin LIMIT 1'):
+        raise auth.Refus(409, 'enrol.deja_fait')
+    if totp_secret:
+        db.write_secret(f'totp-{user}', totp_secret)
+    auth.marquer_sans_totp(user, not totp_secret)
     db.x('INSERT INTO local_admin(username, pw_hash, created) VALUES(?,?,?)', (user, pw_hash, int(time.time())))
     db.delete_secret('enroll-code')
     db.x("DELETE FROM setting WHERE key='pending-admin'")
     _setup.clear()
-    db.audit(user, ip(request), 'setup.finish', user, {'compte': 'admin local de secours',
-                                                      'origine': 'fichier de configuration' if pending else 'assistant',
-                                                      'double authentification': avec_totp})
+    console = console_compte(pw, user) if pw else 'compte console inchangé (mot de passe du fichier ou de l\'OVF)'
+    db.audit(user, ip(request), 'setup.finish', user, {'compte': 'admin local de secours', 'origine': origine,
+                                                      'double authentification': bool(totp_secret),
+                                                      'console': console})
     u = User(sub=f'local:{user}', name=user, role='admin', source='local', auth_time=int(time.time()))
     auth.set_session(response, u)
+    return u
+
+
+# ---------------------------------------------------------------------------------------------- assistant commun (1.7.5)
+# API commune du premier démarrage (docs/socle-administration-applis.md § 2.3 du workspace) : étapes Code
+# d'enrôlement → Compte administrateur → Double authentification → Machine → Accès centralisé → Terminé.
+ETAPES = ('code', 'account', 'totp', 'machine', 'access', 'done')
+
+
+def _session_setup(body: dict) -> dict:
+    s = _setup.get(str(body.get('session') or body.get('setup_token') or ''))
+    if not s or s['exp'] < time.time():
+        raise auth.Refus(400, 'enrol.expire')
+    return s
+
+
+@app.get('/api/v1/setup/status')
+def setup_status_v1():
+    besoin = not db.q('SELECT 1 FROM local_admin LIMIT 1')
+    pending = (db.get_setting('pending-admin') or {}) if besoin else {}
+    etapes = [e for e in ETAPES if not (e == 'code' and (pending or not besoin))]
+    return {'needs_enrollment': besoin, 'hostname': socket.gethostname(),
+            'admin_user': pending.get('username') or 'kstore-admin', 'totp_default': True, 'local': True,
+            'pending_admin': pending.get('username'), 'oidc': auth.oidc_cfg()['enabled'], 'ad': auth.ad_cfg()['enabled'],
+            'steps': etapes}
+
+
+@app.post('/api/v1/setup/start')
+def setup_start_v1(request: Request, body: dict = Body(...)):
+    auth.throttle(ip(request))
+    if db.q('SELECT 1 FROM local_admin LIMIT 1'):
+        raise auth.Refus(409, 'enrol.deja_fait')
+    code = db.read_secret('enroll-code')
+    if not code or not secrets.compare_digest(code, str(body.get('code', '')).strip().upper()):
+        auth.fail(ip(request))
+        db.audit('?', ip(request), 'setup.start', '', result='code refusé')
+        raise auth.Refus(401, 'enrol.code_faux')
+    tok = secrets.token_urlsafe(24)
+    _setup[tok] = {'exp': time.time() + 900}
+    return {'session': tok}
+
+
+@app.post('/api/v1/setup/account')
+def setup_account_v1(request: Request, response: Response, body: dict = Body(...)):
+    """Compte administrateur. Sans double authentification : compte créé tout de suite (session ouverte). Avec :
+    secret TOTP tiré pour cet identifiant, QR code renvoyé ; compte créé par /setup/totp. Compte préparé par le fichier
+    de configuration ou l'OVF (« pending-admin ») : son identifiant et son mot de passe remplacent le code."""
+    if db.q('SELECT 1 FROM local_admin LIMIT 1'):
+        raise auth.Refus(409, 'enrol.deja_fait')
+    pending = db.get_setting('pending-admin')
+    user = str(body.get('username', ''))
+    pw = str(body.get('password', ''))
+    if pending:
+        auth.throttle(ip(request))
+        if user != pending['username'] or not auth.check_password(pw, pending['pw_hash']):
+            auth.fail(ip(request))
+            db.audit('?', ip(request), 'setup.start', pending['username'], result='mot de passe refusé')
+            raise auth.Refus(401, 'auth.refus')
+        tok = secrets.token_urlsafe(24)
+        s = _setup[tok] = {'exp': time.time() + 900, 'pending': pending}
+        s.update(user=user, pw_hash=pending['pw_hash'], pw=pw)
+        avec = True                  # compte préparé = double authentification demandée (admin_totp / fichier)
+    else:
+        s = _session_setup(body)
+        tok = str(body.get('session') or body.get('setup_token'))
+        _verifier_compte(user, pw, str(body['password2']) if 'password2' in body else None)
+        s.update(user=user, pw_hash=auth.hash_password(pw), pw=pw)
+        avec = body.get('totp', True) is not False
+    if not avec:
+        _creer_admin(request, response, user, s['pw_hash'], None, pw, 'assistant')
+        return {'session': tok, 'created': True, 'totp': False}
+    s['totp'] = auth.totp_new()
+    uri = auth.otpauth_uri(s['totp'], user, socket.gethostname())
+    return {'session': tok, 'created': False, 'totp': True, 'username': user, 'totp_secret': s['totp'],
+            'otpauth': uri, 'otpauth_uri': uri, 'qr_svg': auth.qr_svg(uri)}
+
+
+@app.post('/api/v1/setup/totp')
+def setup_totp_v1(request: Request, response: Response, body: dict = Body(...)):
+    s = _session_setup(body)
+    if not s.get('totp') or not s.get('user'):
+        raise auth.Refus(400, 'enrol.expire')
+    if not auth.totp_check(s['totp'], str(body.get('code', '')), s['user'] + ':setup'):
+        raise auth.Refus(400, 'auth.totp_faux')
+    _creer_admin(request, response, s['user'], s['pw_hash'], s['totp'], s.get('pw'),
+                 'fichier de configuration' if s.get('pending') else 'assistant')
     return {'ok': True}
+
+
+@app.put('/api/v1/setup/machine')
+def setup_machine_v1(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    return host_set(request, body, u)
+
+
+@app.put('/api/v1/setup/access')
+def setup_access_v1(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    r = {}
+    if isinstance(body.get('oidc'), dict):
+        r['oidc'] = access_oidc(request, body['oidc'], u)
+    if isinstance(body.get('ad'), dict):
+        r['ad'] = access_ad(request, body['ad'], u)
+    return {'ok': True, **r}
+
+
+@app.post('/api/v1/setup/finish')
+def setup_finish_v1(request: Request, body: dict = Body(default={}), u: User = Depends(need('admin'))):
+    """Fin de l'assistant (session déjà ouverte à la création du compte) : récapitulatif de l'étape « Terminé »."""
+    totp = not (u.source == 'local' and auth.sans_totp(u.name))
+    db.audit(actor(u), ip(request), 'setup.done', u.name, {'double authentification': totp})
+    return {'ok': True, 'hostname': socket.gethostname(), 'user': u.name, 'totp': totp,
+            'oidc': auth.oidc_cfg()['enabled'], 'ad': auth.ad_cfg()['enabled'],
+            'recovery': 'console : kstore-ops, puis sudo kstore-ctl reset-admin'}
 
 
 # ============================================================================================== connexion
@@ -225,25 +411,115 @@ def logout(request: Request, response: Response, u: User = Depends(auth.current)
 def me(u: User = Depends(auth.current)):
     from .. import qnap
     # menu « Matériel » : seulement sur un QNAP reconnu (DMI, lisible sans privilège)
-    # totp : false pour un compte local sans double authentification (la ré-authentification demande alors le mot de
-    # passe du compte au lieu du code TOTP)
+    # totp : false pour un compte local sans double authentification et pour un compte Active Directory (la
+    # ré-authentification demande alors le mot de passe du compte au lieu du code TOTP)
     return {**u.as_dict(), 'materiel': qnap.dmi_qnap(), 'lang': db.get_setting(_cle_langue(u)),
-            'totp': not (u.source == 'local' and auth.sans_totp(u.name))}
+            'totp': u.source not in ('ad',) and not (u.source == 'local' and auth.sans_totp(u.name)),
+            'method': u.source, 'method_label': auth.METHODES.get(u.source, u.source)}
+
+
+# ---------------------------------------------------------------------------------------------- Mon compte (1.7.5)
+# Menu utilisateur → Mon compte : identifiant, rôle, méthode de connexion ; pour un compte local, changer le mot de
+# passe, activer / désactiver la double authentification (socle-administration-applis § 3.2 et § 3.4).
+_totp_en_cours: dict[str, tuple[str, float]] = {}
+
+
+def _compte_local(u: User) -> dict:
+    if u.source != 'local':
+        raise HTTPException(400, 'compte géré par ' + auth.METHODES.get(u.source, u.source) + ' : rien à changer ici')
+    r = db.q('SELECT username, created, last_login, pw_hash FROM local_admin WHERE username=?', (u.name,))
+    if not r:
+        raise HTTPException(401, 'compte local supprimé')
+    return r[0]
+
+
+@app.get('/api/v1/me')
+def me_v1(u: User = Depends(auth.current)):
+    r = me(u)
+    if u.source == 'local':
+        c = db.q('SELECT created, last_login FROM local_admin WHERE username=?', (u.name,))
+        r.update(created=(c[0]['created'] if c else None), last_login=(c[0]['last_login'] if c else None))
+    return r
+
+
+@app.post('/api/v1/me/password')
+def me_password(request: Request, body: dict = Body(...), u: User = Depends(auth.current)):
+    c = _compte_local(u)
+    auth.throttle(ip(request))
+    if not auth.check_password(str(body.get('current', '')), c['pw_hash']):
+        auth.fail(ip(request))
+        db.audit(actor(u), ip(request), 'account.password', u.name, result='refusé')
+        raise auth.Refus(401, 'compte.mdp_actuel')
+    pw = str(body.get('password', ''))
+    _verifier_compte(u.name, pw, str(body['password2']) if 'password2' in body else None)
+    db.x('UPDATE local_admin SET pw_hash=? WHERE username=?', (auth.hash_password(pw), u.name))
+    console = console_compte(pw, actor(u))
+    db.audit(actor(u), ip(request), 'account.password', u.name, {'console': console})
+    return {'ok': True, 'key': 'compte.mdp_change', 'detail': auth.MESSAGES['compte.mdp_change'], 'console': console}
+
+
+@app.post('/api/v1/me/totp/start')
+def me_totp_start(u: User = Depends(auth.current)):
+    _compte_local(u)
+    sec = auth.totp_new()
+    _totp_en_cours[u.name] = (sec, time.time() + 900)
+    uri = auth.otpauth_uri(sec, u.name, socket.gethostname())
+    return {'totp_secret': sec, 'otpauth': uri, 'qr_svg': auth.qr_svg(uri)}
+
+
+@app.post('/api/v1/me/totp/enable')
+def me_totp_enable(request: Request, body: dict = Body(...), u: User = Depends(auth.current)):
+    _compte_local(u)
+    sec, exp = _totp_en_cours.get(u.name, ('', 0))
+    if not sec or exp < time.time():
+        raise auth.Refus(400, 'enrol.expire')
+    if not auth.totp_check(sec, str(body.get('code', '')), u.name + ':enable'):
+        raise auth.Refus(400, 'auth.totp_faux')
+    auth.marquer_sans_totp(u.name, False)
+    db.write_secret(f'totp-{u.name}', sec)
+    _totp_en_cours.pop(u.name, None)
+    db.audit(actor(u), ip(request), 'account.totp', u.name, {'double authentification': True})
+    return {'ok': True, 'totp': True, 'key': 'totp.active', 'detail': auth.MESSAGES['totp.active']}
+
+
+@app.post('/api/v1/me/totp/disable')
+def me_totp_disable(request: Request, body: dict = Body(...), u: User = Depends(auth.current)):
+    """Désactivation : code TOTP valide exigé (socle-appliances § 1.2)."""
+    _compte_local(u)
+    sec = db.read_secret(f'totp-{u.name}')
+    if not sec or auth.sans_totp(u.name):
+        raise HTTPException(400, 'double authentification déjà désactivée')
+    if not auth.totp_check(sec, str(body.get('code', '')), u.name):
+        raise auth.Refus(400, 'auth.totp_faux')
+    auth.marquer_sans_totp(u.name, True)
+    db.audit(actor(u), ip(request), 'account.totp', u.name, {'double authentification': False})
+    return {'ok': True, 'totp': False, 'key': 'totp.desactive', 'detail': auth.MESSAGES['totp.desactive']}
+
+
+@app.get('/api/v1/auth/methods')
+def auth_methods():
+    """Méthodes proposées par l'écran de connexion (sans session)."""
+    return {'local': True, 'oidc': auth.oidc_cfg()['enabled'], 'ad': auth.ad_cfg()['enabled']}
 
 
 @app.get('/api/about')
-def about(u: User = Depends(auth.current)):
-    # fenêtre « À propos de kstore » (2026-12-20, sur le modèle de kcom) : version, auteurs, dépôt, source des mises
-    # à jour configurée et dernière vérification (la vérification elle-même : POST /api/updates/check, admin)
+def about(u: User | None = Depends(auth.optional)):
+    """À propos (page #/about, accessible sans session, 1.7.5) : version, auteurs, licence, dépôt et archive source
+    (AGPL § 13). Avec une session : aussi la source des mises à jour configurée et la dernière vérification (sans
+    session, le dépôt public seulement : l'adresse d'une source interne n'est pas divulguée)."""
     c = updates.cfg()
     github = 'https://github.com/' + (c.get('github_repo') or updates.GITHUB_REPO)
     gitlab = (c.get('gitlab_url') or '').rstrip('/') + '/' + (c.get('project') or '')
+    base = {'name': 'kstore', 'version': __version__, 'authors': 'Gregory Roche et Claude Code',
+            'base': 'Debian 13 « trixie »', 'license': 'AGPL-3.0-or-later', 'session': bool(u),
+            'source_archive': f'https://github.com/gregoryrochevirt/kstore/archive/refs/tags/v{__version__}.tar.gz'}
+    if not u:
+        return {**base, 'repository': 'https://github.com/' + updates.GITHUB_REPO,
+                'license_url': 'https://github.com/' + updates.GITHUB_REPO + '/blob/main/LICENSE'}
     url = {'github': github, 'gitlab': gitlab, 'http': c.get('http_url') or ''}.get(c['source'], '')
-    source = {'source': c['source'], 'url': url}
-    return {'name': 'kstore', 'version': __version__, 'authors': 'Gregory Roche et Claude Code',
-            'repository': gitlab if c['source'] == 'gitlab' else github,
-            'update_source': source, 'last_check': updates.last_check(), 'base': 'Debian 13 « trixie »',
-            'license': 'AGPL-3.0-or-later', 'license_url': licence_url(c)}
+    return {**base, 'repository': gitlab if c['source'] == 'gitlab' else github,
+            'update_source': {'source': c['source'], 'url': url}, 'last_check': updates.last_check(),
+            'license_url': licence_url(c)}
 
 
 LICENCE_GNU = 'https://www.gnu.org/licenses/agpl-3.0.html'
@@ -1412,7 +1688,9 @@ def access_get(request: Request, u: User = Depends(need('admin'))):
     c = auth.oidc_cfg()
     return {'oidc': c, 'secret_set': bool(db.read_secret('oidc-client-secret')),
             'redirect_uri': auth.redirect_uri(c, request),
-            'local_admins': db.q('SELECT username, created, last_login FROM local_admin'),
+            'ad': auth.ad_cfg(), 'ad_secret_set': bool(db.read_secret('ad-bind-password')),
+            'local_admins': [dict(r, totp=not auth.sans_totp(r['username']) and bool(db.read_secret(f"totp-{r['username']}")))
+                             for r in db.q('SELECT username, created, last_login FROM local_admin')],
             'tokens': [dict(r, last_used=auth.derniere_utilisation(r['id'], r['last_used'])) for r in
                        db.q('SELECT id, name, role, created, expires, last_used, actor FROM api_token ORDER BY created DESC')]}
 
@@ -1470,6 +1748,20 @@ def access_oidc(request: Request, body: dict = Body(...), u: User = Depends(need
 def access_oidc_test(u: User = Depends(need('admin'))):
     m = auth.discovery(auth.oidc_cfg())
     return {'ok': True, 'issuer': m.get('issuer'), 'authorization_endpoint': m.get('authorization_endpoint')}
+
+
+@app.put('/api/access/ad')
+def access_ad(request: Request, body: dict = Body(...), u: User = Depends(need('admin'))):
+    """Connexion Active Directory (LDAPS) de l'interface (1.7.5) ; mot de passe de liaison jamais relu."""
+    c = auth.ad_set(body)
+    db.audit(actor(u), ip(request), 'access.ad', ', '.join(c['servers']),
+             {k: v for k, v in c.items() if k != 'ca_pem'} | {'ca_pem': bool(c['ca_pem'])})
+    return c
+
+
+@app.post('/api/access/ad/test')
+def access_ad_test(body: dict = Body(default={}), u: User = Depends(need('admin'))):
+    return auth.ad_test(str(body.get('username') or '') or None, str(body.get('password') or ''))
 
 
 @app.post('/api/access/tokens')

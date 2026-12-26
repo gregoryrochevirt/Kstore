@@ -88,7 +88,7 @@
   async function jetonMembre(e) {
     const totp = K.reauthInput();
     K.modal('Jeton membre', h('div', {}, K.note('Le jeton contient le secret CHAP de la cible : à coller seulement dans l\'assistant de la tête.', 'warn'),
-      K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null),
+      K.reauthChamp() ? K.field(K.reauthLabel(), totp) : null),
     [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Afficher le jeton', kind: 'btn-primary', icon: 'key-round', action: async () => {
       const r = await K.post('/api/agregat/jeton-membre', { iqn: e.iqn, totp: K.reauthVal(totp) });
       K.modal('Jeton membre', h('div', {}, K.kv([['Adresse', r.address], ['Taille', K.bytes(r.size)], ['Tête autorisée', h('span', { class: 'mono' }, r.head)]]),
@@ -161,7 +161,7 @@
             c.usage === 'simple' ? ['Disques locaux', c.disks.length ? h('div', {}, c.disks.map((x) => h('div', { class: 'mono' }, K.short(x)))) : 'aucun'] : null]),
           c.usage === 'ha' ? K.note(haOn ? 'Les LUN sont ajoutées à chaud à la copie locale du disque répliqué. Le disque répliqué prend la taille de la plus petite des deux copies : ajouter aussi un membre à l\'autre tête.'
             : 'Ensuite : page Haute disponibilité → « Configurer » sur cette tête (créer le cluster) puis sur l\'autre tête (rejoindre). Le disque local choisi et les LUN des membres forment le disque répliqué.') : null,
-          K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null);
+          K.reauthChamp() ? K.field(K.reauthLabel(), totp) : null);
         }, collect: (c) => { c.totp = K.reauthVal(c._totp); } },
       ],
       finish: [{ label: 'Connecter les membres', kind: 'btn-primary', icon: 'combine', action: async (c) => {
@@ -184,7 +184,7 @@
     K.modal('Ajouter un membre', h('div', {}, K.field('Jetons membre', ta, 'Un jeton par ligne.'),
       enHa ? K.note('Les LUN agrandissent à chaud la copie locale du disque répliqué ; le disque répliqué prend la taille de la plus petite des deux copies : ajouter aussi un membre à l\'autre tête.')
         : vgs.length ? K.note(K.t('Les LUN seront ajoutées au groupe {g} (aperçu du plan ensuite).', { g: vgs[0] })) : null,
-      K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null),
+      K.reauthChamp() ? K.field(K.reauthLabel(), totp) : null),
     [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Connecter', kind: 'btn-primary', icon: 'combine', action: async () => {
       const res = await connecter(lireJetons(ta.value), head.usage, K.reauthVal(totp));
       const membres = res.members || [];
@@ -199,7 +199,7 @@
   function redimensionner() {
     const totp = K.reauthInput();
     K.modal('Agrandir le disque répliqué', h('div', {}, K.note('« drbdadm resize » : le disque répliqué prend la taille de la plus petite des deux copies, la nouvelle zone est synchronisée de l\'actif vers le passif ; sur le nœud actif, le PV est agrandi.'),
-      K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null),
+      K.reauthChamp() ? K.field(K.reauthLabel(), totp) : null),
     [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Agrandir', kind: 'btn-primary', icon: 'circle-arrow-up', action: async () => {
       const r = await K.post('/api/agregat/redimensionner', { totp: K.reauthVal(totp) });
       K.toast(K.t('Disque répliqué : {a} → {b}', { a: K.bytes(r.drbd_avant), b: K.bytes(r.drbd_apres) }) + (r.pvresize ? '' : ' — ' + K.t('appliquer le plan sur le nœud actif (PV agrandi)')), 'ok', 12000);

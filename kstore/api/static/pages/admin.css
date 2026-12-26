@@ -68,3 +68,8 @@ html[data-theme="light"] .net-draft .pb-title { color: #5e3500; }
 html[data-theme="light"] .net-draft .pb-item { color: #5e3500; background: rgba(156, 88, 0, .10); }
 html[data-theme="light"] .pkg-check { accent-color: #0072a3; }
 html[data-theme="light"] .ha-schema .ha-etapes { background: #f6f8f9; border-color: #dbe2e6; }
+
+/* Accès & sécurité, carte « Méthodes d'accès » (1.7.5) : une ligne par méthode, interrupteur à droite */
+.rel.methode { align-items: center; }
+.rel.methode .switch { margin-left: auto; }
+.rel.methode .switch .check { margin: 0; white-space: nowrap; }

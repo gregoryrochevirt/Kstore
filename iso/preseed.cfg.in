@@ -34,7 +34,8 @@ d-i apt-setup/non-free-firmware boolean true
 d-i apt-setup/services-select multiselect security, updates
 d-i apt-setup/enable-source-repositories boolean false
 
-### Comptes : pas de root (sudo pour kstore-ops), compte console verrouillé si aucun hash n'est fourni
+### Comptes : pas de root ; l'installateur met kstore-ops dans le groupe sudo, postinstall.sh l'en retire sans clé SSH
+### (sudo limité à kstore-ctl, /etc/sudoers.d/kstore-ops) ; compte console verrouillé si aucun hash n'est fourni
 d-i passwd/root-login boolean false
 d-i passwd/user-fullname string kstore console
 d-i passwd/username string kstore-ops

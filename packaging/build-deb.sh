@@ -23,6 +23,8 @@ printf '#!/bin/sh\nexec /usr/bin/python3 -I -m kstore.replserve "$@"\n' > "$P/us
 printf '#!/bin/sh\nexec /usr/bin/python3 -I -m kstore.corbeille "$@"\n' > "$P/usr/libexec/kstore/corbeille-prep"   # corbeille SMB (root preexec)
 chmod 0755 "$P/usr/libexec/kstore/repl-serve" "$P/usr/libexec/kstore/corbeille-prep"
 install -m 0440 "$ICI/debian/files/sudoers-kstore-repl" "$P/etc/sudoers.d/kstore-repl"
+# compte console kstore-ops : sudo limité à /usr/sbin/kstore-ctl (socle des appliances, 1.7.5)
+install -m 0440 "$ICI/debian/files/sudoers-kstore-ops" "$P/etc/sudoers.d/kstore-ops"
 install -m 0644 "$ICI/systemd/kstore-ha-actif.target" "$P/lib/systemd/system/"
 # kstore sur clé USB : fichiers posés dans l'image par « kstore-ctl usb-integrer » (packaging/build-usb.sh, et à
 # chaque nouvelle image A/B) ; inertes sur une installation classique (unités conditionnées par boot=kstore)
@@ -39,7 +41,7 @@ install -m 0644 "$ICI/debian/copyright" "$P/usr/share/doc/kstore/copyright"   # 
 sed "s/@VERSION@/$VER/" "$ICI/debian/control.in" > "$P/DEBIAN/control"
 for s in postinst prerm postrm; do install -m 0755 "$ICI/debian/$s" "$P/DEBIAN/$s"; done
 printf '%s\n' /etc/systemd/system/rtslib-fb-targetctl.service.d/kstore.conf /etc/apt/apt.conf.d/20kstore-pas-de-maj-auto \
-  /etc/kernel/postinst.d/zz-kstore-reboot-required /etc/sudoers.d/kstore-repl > "$P/DEBIAN/conffiles"
+  /etc/kernel/postinst.d/zz-kstore-reboot-required /etc/sudoers.d/kstore-repl /etc/sudoers.d/kstore-ops > "$P/DEBIAN/conffiles"
 find "$P" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 mkdir -p "$OUT"
 dpkg-deb --root-owner-group -Zxz --build "$P" "$OUT/kstore_${VER}_all.deb" >/dev/null

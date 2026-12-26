@@ -263,12 +263,14 @@ OPS = {
     'selfupdate.status': lambda a: {},
     'tls.info': lambda a: {'subject': 'CN=kstore-01.example.org', 'issuer': 'CN=kstore-01.example.org',
                            'not_after': '2028-12-24T00:00:00Z', 'selfsigned': True, 'sha256': 'AB:CD:' * 15 + 'EF'},
-    'ssh.info': lambda a: {'enabled': True, 'keys': [], 'password': False},
+    'ssh.info': lambda a: {'user': 'kstore-ops', 'enabled': True, 'keys': [], 'password': True, 'ssh_active': False, 'sudo': 'kstore-ctl'},
     'syslog.status': lambda a: {},
     'alerts.status': lambda a: {},
     'usb.status': lambda a: {},
     'hw.status': lambda a: {'modele': None},
     'config.files': lambda a: {},
+    # compte console kstore-ops (1.7.5) : rien n'est écrit, la démonstration répond comme le moteur
+    'console.account': lambda a: {'ok': True, 'console': True, 'detail': 'compte console kstore-ops : même mot de passe (démonstration)'},
 }
 
 
@@ -314,8 +316,13 @@ if os.environ.get('KSTORE_DEMO_ENROLEMENT') == '1':
     db.x('DELETE FROM local_admin')
     db.write_secret('enroll-code', 'ABCD-EF01-2345-6789')
 else:
-    db.x('INSERT OR REPLACE INTO local_admin (username, pw_hash, created) VALUES (?, ?, ?)',
-         ('admin', 'x', int(time.time())))
+    # compte de démonstration (mot de passe « demonstration-12 », sans double authentification : page Mon compte)
+    db.x('INSERT OR REPLACE INTO local_admin (username, pw_hash, created, last_login) VALUES (?, ?, ?, ?)',
+         ('admin', auth.hash_password('demonstration-12'), int(time.time()) - 86400 * 3, int(time.time()) - 600))
+    auth.marquer_sans_totp('admin', True)
+    # connexion Active Directory de l'interface (1.7.5) : exemple avec un domaine de documentation
+    auth.ad_set({'enabled': True, 'servers': ['ldaps://dc01.exemple.lan:636', 'ldaps://dc02.exemple.lan:636'],
+                 'base_dn': 'DC=exemple,DC=lan', 'bind_dn': 'svc-kstore@exemple.lan', 'bind_password': 'demonstration'})
 if not db.latest_revision('applied'):
     from kstore.schema import DesiredState
     d = DesiredState.model_validate(DESIRED).model_dump()

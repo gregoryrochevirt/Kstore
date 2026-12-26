@@ -1,5 +1,5 @@
-"""Authentification : Keycloak OIDC (configurable dans l'interface) + compte admin local de secours (scrypt + TOTP),
-jetons d'API nominatifs. Rôles : admin > operator > reader.
+"""Authentification : Keycloak OIDC et Active Directory LDAPS (1.7.5), configurables dans l'interface, + comptes admin
+locaux de secours (scrypt + TOTP facultatif), jetons d'API nominatifs. Rôles : admin > operator > reader.
 
 - admin    : tout ;
 - operator : partages NFS/SMB, ACL, quotas, snapshots (pas de disques, volumes, AD, réseau, système) ;
@@ -34,10 +34,43 @@ ROLE_VSPHERE = 'vsphere'
 ROLES_JETON = (*ROLES, ROLE_VSPHERE)
 PREFIXE_VSPHERE = '/api/v1/vsphere/'
 LIBELLES = {'reader': 'Lecture', 'operator': 'Opérateur', 'admin': 'Administrateur', 'vsphere': 'vSphere (stockage)'}
+METHODES = {'local': 'Compte local', 'oidc': 'Keycloak', 'ad': 'Active Directory', 'token': 'Jeton d\'API'}
 COOKIE = 'kstore_session'
 IDLE = 30 * 60
 MAX_AGE = 12 * 3600
 REAUTH = 10 * 60
+
+
+# Messages communs des appliances (docs/socle-appliances-acces-admin.md § 4 du workspace, 1.7.5) : texte français
+# renvoyé dans « detail », clé de traduction dans « key » ; l'interface traduit par le dictionnaire en.json.
+MESSAGES = {
+    'auth.refus': 'Identifiant, mot de passe ou code refusé.',
+    'auth.totp_requis': 'Saisir le code à 6 chiffres de l\'application d\'authentification.',
+    'auth.totp_faux': 'Code incorrect : vérifier l\'heure du téléphone, puis réessayer.',
+    'auth.trop_essais': 'Trop d\'échecs : réessayer dans 5 minutes.',
+    'auth.session': 'Session expirée : se reconnecter.',
+    'auth.reauth': 'Confirmer avec le mot de passe ou le code TOTP.',
+    'enrol.code_faux': 'Code d\'enrôlement incorrect (affiché sur la console de la VM).',
+    'enrol.deja_fait': 'Le compte administrateur existe déjà.',
+    'enrol.expire': 'Session d\'enrôlement expirée : recommencer.',
+    'compte.identifiant': 'Identifiant : 3 à 32 caractères, minuscule en tête, puis minuscules, chiffres, « _ » ou « - ».',
+    'compte.mdp_court': 'Mot de passe : 12 caractères minimum.',
+    'compte.mdp_differents': 'Les deux mots de passe diffèrent.',
+    'compte.mdp_actuel': 'Mot de passe actuel incorrect.',
+    'compte.mdp_change': 'Mot de passe changé.',
+    'totp.active': 'Double authentification activée.',
+    'totp.desactive': 'Double authentification désactivée.',
+    'totp.secret': 'À saisir dans l\'application si le QR code ne peut pas être scanné.',
+}
+IDENTIFIANT = r'[a-z][a-z0-9_-]{2,31}'
+
+
+class Refus(HTTPException):
+    """Refus à message commun : HTTP <code>, {"detail": "<texte français>", "key": "<clé>"} (main.py)."""
+
+    def __init__(self, status: int, key: str, detail: str | None = None):
+        super().__init__(status, detail or MESSAGES[key])
+        self.key = key
 
 
 @dataclass
@@ -45,7 +78,7 @@ class User:
     sub: str
     name: str
     role: str
-    source: str            # local | oidc | token
+    source: str            # local | oidc | ad | token
     groups: list[str] = field(default_factory=list)
     auth_time: int = 0
     csrf: str = ''
@@ -172,7 +205,7 @@ def throttle(ip: str):
         l = [t for t in _fails.get(ip, []) if now - t < 300]
         _fails[ip] = l
         if len(l) >= 5:
-            raise HTTPException(429, 'trop d\'échecs : réessayer dans 5 minutes')
+            raise Refus(429, 'auth.trop_essais')
 
 
 def fail(ip: str):
@@ -196,18 +229,209 @@ def marquer_sans_totp(username: str, off: bool):
 
 
 def local_login(username: str, password: str, code: str, ip: str) -> User:
+    """Connexion par identifiant + mot de passe (+ code) : compte local de secours si l'identifiant en est un, sinon
+    Active Directory (LDAPS) quand il est activé (1.7.5)."""
     throttle(ip)
     rows = db.q('SELECT * FROM local_admin WHERE username=?', (username,))
+    if not rows and ad_cfg()['enabled'] and username and password:
+        return ad_login(username, password, ip)
     off = bool(rows) and sans_totp(username)
     sec = db.read_secret(f'totp-{username}') if rows and not off else None
-    if not rows or not check_password(password, rows[0]['pw_hash']) or \
-            (not off and (not sec or not totp_check(sec, code, username))):
+    if not rows or not check_password(password, rows[0]['pw_hash']) or (not off and not sec):
         fail(ip)
-        db.audit(username or '?', ip, 'login.local', username, result='refusé')
-        raise HTTPException(401, 'identifiants ou code TOTP invalides')
+        db.audit(username or '?', ip, 'auth.refus', username, {'methode': 'local'}, result='refusé')
+        raise Refus(401, 'auth.refus')
+    if not off:
+        if not (code or '').strip():
+            # mot de passe juste, code absent : l'interface demande le code (pas compté comme un échec)
+            raise Refus(401, 'auth.totp_requis')
+        if not totp_check(sec, code, username):
+            fail(ip)
+            db.audit(username, ip, 'auth.refus', username, {'methode': 'local', 'code': 'faux'}, result='refusé')
+            raise Refus(401, 'auth.totp_faux')
     db.x('UPDATE local_admin SET last_login=? WHERE username=?', (int(time.time()), username))
-    db.audit(username, ip, 'login.local', username, {'secours': True})
+    db.audit(username, ip, 'auth.login', username, {'methode': 'local'})
     return User(sub=f'local:{username}', name=username, role='admin', source='local', auth_time=int(time.time()))
+
+
+# ---------------------------------------------------------------------------------------------- Active Directory
+# Connexion à l'interface par l'annuaire (1.7.5, règle commune des applis locales, même conception que kyslog / kisk) :
+# LDAPS (ou StartTLS), pool de serveurs, compte de liaison pour chercher l'utilisateur, liaison avec son mot de passe,
+# groupes imbriqués résolus par LDAP_MATCHING_RULE_IN_CHAIN, rôle donné par les groupes (dl-stockage-* par défaut).
+# Indépendant de la jonction AD des partages SMB (winbind, page Active Directory).
+DEFAULT_AD = {'enabled': False, 'servers': [], 'starttls': False, 'verify_tls': True, 'ca_pem': '', 'base_dn': '',
+              'bind_dn': '', 'user_attr': 'sAMAccountName',
+              'roles': {'admin': ['dl-stockage-fc'], 'operator': ['dl-stockage-rw'], 'reader': ['dl-stockage-ro']}}
+AD_ATTRS = ('sAMAccountName', 'userPrincipalName', 'uid', 'mail')
+AD_SERVEUR = r'ldaps?://[A-Za-z0-9.\-\[\]:]+?(:\d{1,5})?'
+
+
+def ad_cfg() -> dict:
+    c = json.loads(json.dumps(DEFAULT_AD))
+    c.update(db.get_setting('ad', {}) or {})
+    return c
+
+
+def _ad_pool(cfg: dict):
+    import ssl
+
+    from ldap3 import FIRST, Server, ServerPool, Tls
+    if cfg.get('verify_tls', True):
+        tls = Tls(validate=ssl.CERT_REQUIRED, ca_certs_data=cfg.get('ca_pem') or None)
+    else:
+        tls = Tls(validate=ssl.CERT_NONE)
+    serveurs = [Server(u, use_ssl=u.startswith('ldaps://'), tls=tls, connect_timeout=5) for u in cfg['servers']]
+    return ServerPool(serveurs, FIRST, active=1, exhaust=60)
+
+
+def _ad_lier(cfg: dict, pool, qui: str, mdp: str):
+    """Liaison LDAP : connexion ouverte, None si l'annuaire refuse le compte, HTTP 503 s'il est injoignable."""
+    from ldap3 import AUTO_BIND_NO_TLS, AUTO_BIND_TLS_BEFORE_BIND, Connection
+    from ldap3.core.exceptions import LDAPBindError, LDAPException
+    mode = AUTO_BIND_TLS_BEFORE_BIND if cfg.get('starttls') else AUTO_BIND_NO_TLS
+    try:
+        return Connection(pool, user=qui, password=mdp, auto_bind=mode, receive_timeout=10, read_only=True)
+    except LDAPBindError:
+        return None
+    except LDAPException as e:
+        raise HTTPException(503, f'annuaire injoignable : {e} (le compte local de secours reste disponible)')
+
+
+def ad_authentifier(cfg: dict, username: str, password: str) -> tuple[str, list[str]]:
+    """(identifiant en minuscules, groupes) d'un utilisateur de l'annuaire ; Refus auth.refus s'il est inconnu,
+    désactivé ou si son mot de passe est refusé."""
+    from ldap3 import SUBTREE
+    from ldap3.utils.conv import escape_filter_chars
+    if not password:
+        raise Refus(401, 'auth.refus')          # une liaison sans mot de passe « réussit » (liaison anonyme)
+    liaison = db.read_secret('ad-bind-password')
+    if not liaison:
+        raise HTTPException(503, 'mot de passe du compte de liaison AD absent (Accès & sécurité)')
+    pool = _ad_pool(cfg)
+    svc = _ad_lier(cfg, pool, cfg['bind_dn'], liaison)
+    if svc is None:
+        raise HTTPException(503, 'compte de liaison AD refusé par l\'annuaire')
+    try:
+        nom = username.split('\\', 1)[-1]
+        attr = 'userPrincipalName' if '@' in nom and cfg['user_attr'] == 'sAMAccountName' else cfg['user_attr']
+        filtre = (f'(&(objectClass=user)(objectCategory=person)({attr}={escape_filter_chars(nom)})'
+                  f'(!(userAccountControl:1.2.840.113556.1.4.803:=2)))')
+        svc.search(cfg['base_dn'], filtre, SUBTREE, attributes=['sAMAccountName'], size_limit=2)
+        trouves = [e for e in svc.entries if e.entry_dn]
+        if len(trouves) != 1:
+            raise Refus(401, 'auth.refus')
+        dn = trouves[0].entry_dn
+        sam = (trouves[0].entry_attributes_as_dict.get('sAMAccountName') or [nom])[0]
+        moi = _ad_lier(cfg, pool, dn, password)
+        if moi is None:
+            raise Refus(401, 'auth.refus')
+        moi.unbind()
+        svc.search(cfg['base_dn'], f'(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={escape_filter_chars(dn)}))',
+                   SUBTREE, attributes=['cn', 'sAMAccountName'])
+        groupes = set()
+        for e in svc.entries:
+            for a in ('cn', 'sAMAccountName'):
+                for v in e.entry_attributes_as_dict.get(a) or []:
+                    groupes.add(str(v))
+        return str(sam).lower(), sorted(groupes)
+    finally:
+        svc.unbind()
+
+
+def ad_login(username: str, password: str, ip: str) -> User:
+    cfg = ad_cfg()
+    try:
+        who, groups = ad_authentifier(cfg, username, password)
+    except Refus:
+        fail(ip)
+        db.audit(username or '?', ip, 'auth.refus', username, {'methode': 'ad'}, result='refusé')
+        raise
+    role = role_from_groups(groups, cfg)
+    if not role:
+        db.audit(who, ip, 'auth.refus', who, {'methode': 'ad', 'groups': groups[:20]}, result='refusé')
+        raise HTTPException(403, 'aucun groupe AD donnant accès à kstore (' +
+                            ', '.join(sum(cfg['roles'].values(), [])) + ')')
+    db.audit(who, ip, 'auth.login', who, {'methode': 'ad', 'role': role})
+    return User(sub=f'ad:{who}', name=who, role=role, source='ad', groups=groups, auth_time=int(time.time()))
+
+
+def ad_test(username: str | None, password: str | None) -> dict:
+    """Essai de la configuration enregistrée : liaison du compte de service, puis (facultatif) d'un utilisateur."""
+    cfg = ad_cfg()
+    if not cfg['servers'] or not cfg['base_dn'] or not cfg['bind_dn']:
+        raise HTTPException(400, 'renseigner les serveurs, la base de recherche et le compte de liaison, puis enregistrer')
+    liaison = db.read_secret('ad-bind-password')
+    if not liaison:
+        raise HTTPException(400, 'mot de passe du compte de liaison non enregistré')
+    t0 = time.time()
+    svc = _ad_lier(cfg, _ad_pool(cfg), cfg['bind_dn'], liaison)
+    if svc is None:
+        raise HTTPException(400, 'compte de liaison refusé par l\'annuaire (DN / UPN ou mot de passe)')
+    serveur = str(svc.server.host) if svc.server else None
+    svc.unbind()
+    r = {'ok': True, 'server': serveur, 'bind_dn': cfg['bind_dn'], 'ms': round((time.time() - t0) * 1000)}
+    if username:
+        who, groups = ad_authentifier(cfg, username, password or '')
+        r.update(user=who, groups=groups, role=role_from_groups(groups, cfg))
+    return r
+
+
+def ad_set(body: dict) -> dict:
+    """Enregistre la configuration AD (validation côté serveur) ; le mot de passe de liaison n'est jamais relu."""
+    import re
+    c = ad_cfg()
+    if 'servers' in body:
+        sv = body['servers']
+        if isinstance(sv, str):
+            sv = [x for x in re.split(r'[\s,]+', sv) if x]
+        if not isinstance(sv, list) or len(sv) > 10:
+            raise HTTPException(400, 'serveurs : liste de 10 au plus')
+        propres = []
+        for u in sv:
+            if not isinstance(u, str) or not re.fullmatch(AD_SERVEUR + r'/?', u.strip()):
+                raise HTTPException(400, f'serveur invalide : {str(u)[:80]} (ldaps://dc01.exemple.lan:636)')
+            propres.append(u.strip().rstrip('/'))
+        c['servers'] = propres
+    for k, lim in (('base_dn', 500), ('bind_dn', 500), ('ca_pem', 20000)):
+        if k in body:
+            v = body[k]
+            if not isinstance(v, str) or len(v) > lim or (k != 'ca_pem' and any(ord(x) < 32 for x in v)):
+                raise HTTPException(400, f'{k} : texte de {lim} caractères au plus')
+            c[k] = v.strip()
+    if 'user_attr' in body:
+        c['user_attr'] = str(body['user_attr'])
+    if c['user_attr'] not in AD_ATTRS:
+        raise HTTPException(400, 'attribut de l\'identifiant : ' + ', '.join(AD_ATTRS))
+    if c['ca_pem'] and '-----BEGIN CERTIFICATE-----' not in c['ca_pem']:
+        raise HTTPException(400, 'certificat de l\'autorité : PEM attendu')
+    for k in ('enabled', 'starttls', 'verify_tls'):
+        if k in body:
+            if not isinstance(body[k], bool):
+                raise HTTPException(400, f'{k} : booléen')
+            c[k] = body[k]
+    if 'roles' in body:
+        roles = body['roles']
+        if not isinstance(roles, dict) or set(roles) - {'admin', 'operator', 'reader'}:
+            raise HTTPException(400, 'mappage : admin / operator / reader')
+        for k, v in roles.items():
+            if not isinstance(v, list) or len(v) > 50 or \
+                    not all(isinstance(g, str) and re.fullmatch(r'[^\x00-\x1f]{1,256}', g.strip()) for g in v):
+                raise HTTPException(400, f'groupes du rôle {k} invalides')
+        c['roles'] = {k: [g.strip() for g in roles.get(k, [])] for k in ('admin', 'operator', 'reader')}
+    if 'bind_password' in body and body['bind_password']:
+        m = body['bind_password']
+        if not isinstance(m, str) or len(m) > 500:
+            raise HTTPException(400, 'mot de passe de liaison : texte')
+        db.write_secret('ad-bind-password', m)
+    if c['enabled']:
+        if not c['servers'] or not c['base_dn'] or not c['bind_dn']:
+            raise HTTPException(400, 'serveurs, base de recherche et compte de liaison obligatoires pour activer l\'AD')
+        if not db.read_secret('ad-bind-password'):
+            raise HTTPException(400, 'mot de passe du compte de liaison manquant')
+        if not any(c['roles'].values()):
+            raise HTTPException(400, 'au moins un groupe donnant un rôle')
+    db.set_setting('ad', c)
+    return c
 
 
 # ---------------------------------------------------------------------------------------------- OIDC
@@ -387,13 +611,22 @@ def current(request: Request, response: Response) -> User:
         return u
     p = unsign(request.cookies.get(COOKIE))
     now = int(time.time())
-    if not p or now - p.get('seen', 0) > IDLE or now - p.get('iat', 0) > MAX_AGE:
+    if not p:
         raise HTTPException(401, 'non authentifié')
+    if now - p.get('seen', 0) > IDLE or now - p.get('iat', 0) > MAX_AGE:
+        raise Refus(401, 'auth.session')
     role = p['role']
     if p['src'] == 'oidc':
         role = role_from_groups(p.get('groups', []), oidc_cfg()) or ''
         if not role:
             raise HTTPException(403, 'plus de groupe d\'accès')
+    elif p['src'] == 'ad':
+        # rôle recalculé à chaque requête depuis les groupes lus à la connexion et le mappage actuel ; AD désactivé
+        # = sessions AD fermées
+        a = ad_cfg()
+        role = role_from_groups(p.get('groups', []), a) if a['enabled'] else ''
+        if not role:
+            raise HTTPException(401, 'connexion Active Directory désactivée ou plus de groupe d\'accès')
     elif p['src'] == 'local':
         if not db.q('SELECT 1 FROM local_admin WHERE username=?', (p['name'],)):
             raise HTTPException(401, 'compte local supprimé')
@@ -407,6 +640,14 @@ def current(request: Request, response: Response) -> User:
     return u
 
 
+def optional(request: Request, response: Response) -> User | None:
+    """Session facultative (page À propos, accessible sans session)."""
+    try:
+        return current(request, response)
+    except HTTPException:
+        return None
+
+
 def need(role: str):
     def dep(request: Request, response: Response) -> User:
         u = current(request, response)
@@ -417,7 +658,9 @@ def need(role: str):
 
 
 def require_reauth(u: User, totp: str | None):
-    """Opérations destructives : TOTP frais (compte local) ou authentification Keycloak de moins de 10 min."""
+    """Opérations destructives : TOTP frais (compte local), mot de passe du compte (compte local sans double
+    authentification, compte Active Directory) ou authentification Keycloak de moins de 10 min. Refus : HTTP 401
+    {"key": "auth.reauth"} (l'interface redemande la confirmation sans fermer la session)."""
     if u.source == 'token':
         return
     if u.source == 'local':
@@ -425,11 +668,19 @@ def require_reauth(u: User, totp: str | None):
             # compte sans double authentification : le mot de passe du compte (même champ « totp » de l'API)
             rows = db.q('SELECT pw_hash FROM local_admin WHERE username=?', (u.name,))
             if not rows or not check_password(totp or '', rows[0]['pw_hash']):
-                raise HTTPException(401, 'mot de passe du compte requis pour une opération destructive')
+                raise Refus(401, 'auth.reauth')
             return
         sec = db.read_secret(f'totp-{u.name}')
         if not sec or not totp_check(sec, totp or '', u.name):
-            raise HTTPException(401, 'code TOTP requis pour une opération destructive')
+            raise Refus(401, 'auth.reauth')
+        return
+    if u.source == 'ad':
+        try:
+            who, _g = ad_authentifier(ad_cfg(), u.name, totp or '')
+        except Refus:
+            raise Refus(401, 'auth.reauth') from None
+        if who != u.name:
+            raise Refus(401, 'auth.reauth')
         return
     if time.time() - u.auth_time > REAUTH:
         raise HTTPException(401, 'ré-authentification Keycloak requise (opération destructive)')

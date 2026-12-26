@@ -151,15 +151,20 @@ K.SECTIONS = [
   { key: 'network', label: 'Réseau', icon: 'network', group: 'Infrastructure', sec: 'network' },
   { key: 'ha', label: 'Haute disponibilité', icon: 'split', group: 'Infrastructure', sec: 'network' },
   { key: 'agregat', label: 'Agrégation', icon: 'combine', group: 'Infrastructure', sec: 'network' },
+  // ordre commun des applis locales (socle-administration-applis § 3.2, 1.7.5) ; « Matériel » (propre à kstore) après
+  // Ports ; « À propos » au pied du menu
+  { key: 'access', label: 'Accès & sécurité', icon: 'shield-check', group: 'Administration', sec: 'system', admin: true },
   { key: 'system', label: 'Système', icon: 'server-cog', group: 'Administration', sec: 'system' },
   { key: 'updates', label: 'Mises à jour', icon: 'circle-arrow-up', group: 'Administration', sec: 'system' },
-  { key: 'access', label: 'Accès & sécurité', icon: 'shield-check', group: 'Administration', sec: 'system', admin: true },
   { key: 'config', label: 'Configuration', icon: 'archive', group: 'Administration', sec: 'system', admin: true },
-  { key: 'logs', label: 'Journaux', icon: 'file-text', group: 'Administration', sec: 'system', admin: true },
   { key: 'alerts', label: 'Alertes', icon: 'bell', group: 'Administration', sec: 'system', admin: true },
+  { key: 'logs', label: 'Journaux', icon: 'file-text', group: 'Administration', sec: 'system', admin: true },
+  { key: 'audit', label: 'Journal d\'audit', icon: 'scroll-text', group: 'Administration', sec: 'system' },
   { key: 'ports', label: 'Ports', icon: 'ethernet-port', group: 'Administration', sec: 'system' },
   { key: 'hardware', label: 'Matériel', icon: 'thermometer', group: 'Administration', sec: 'system', qnap: true },
-  { key: 'audit', label: 'Journal d\'audit', icon: 'scroll-text', group: 'Administration', sec: 'system' },
+  // hors barre latérale : page « Mon compte » (menu utilisateur) et « À propos » (pied du menu, aussi sans session)
+  { key: 'account', label: 'Mon compte', icon: 'user', group: 'Administration', sec: 'system', hidden: true },
+  { key: 'about', label: 'À propos', icon: 'info', group: 'Administration', sec: 'system', hidden: true },
 ];
 K.section = (key) => K.SECTIONS.find((s) => s.key === key) || K.SECTIONS[0];
 /* Couleur d'un élément (tuile d'objet, élément de menu) = couleur d'une section. */
@@ -221,7 +226,7 @@ K.plural = function (n, one, many) {
 K.short = (byid) => (byid || '').replace('/dev/disk/by-id/', '');
 
 /* ================================================================== API */
-class ApiError extends Error { constructor(status, detail) { super(detail); this.status = status; this.detail = detail; } }
+class ApiError extends Error { constructor(status, detail, key) { super(detail); this.status = status; this.detail = detail; this.key = key; } }
 K.ApiError = ApiError;
 function detailText(d) {
   if (d === null || d === undefined) return '';
@@ -244,14 +249,16 @@ K.api = async function api(method, url, body, opts = {}) {
   if (ct.includes('json')) { try { data = await r.json(); } catch (_) { data = null; } } else if (opts.text) { data = await r.text(); }
   if (!r.ok) {
     const d = detailText(data && data.detail !== undefined ? data.detail : data) || ('HTTP ' + r.status);
+    const key = data && data.key;
     if (r.status === 401 && !opts.noAuthRedirect) {
       if (/Keycloak/i.test(d)) {
         location.href = '/auth/login?reauth=1&next=' + encodeURIComponent('/' + location.hash);
-        throw new ApiError(401, d);
+        throw new ApiError(401, d, key);
       }
-      if (!/TOTP/.test(d)) { K.me = null; K.go('login'); }
+      // ré-authentification refusée (code TOTP ou mot de passe) ou mot de passe actuel faux : la session reste ouverte
+      if (!/TOTP/.test(d) && key !== 'auth.reauth' && key !== 'compte.mdp_actuel') { K.me = null; K.go('login'); }
     }
-    throw new ApiError(r.status, d);
+    throw new ApiError(r.status, d, key);
   }
   return data;
 };
@@ -593,12 +600,29 @@ K.finishPending = (fn) => [
 /* ================================================================== ré-authentification
    Opérations destructives d'un compte local : code TOTP, ou mot de passe du compte quand la double authentification
    n'est pas activée (1.7.4, /api/me « totp »: false). Même champ « totp » de l'API dans les deux cas. */
-K.sansTotp = () => !!(K.me && K.me.source === 'local' && K.me.totp === false);
+K.sansTotp = () => !!(K.me && ((K.me.source === 'local' && K.me.totp === false) || K.me.source === 'ad'));
+/* Champ de ré-authentification affiché : compte local (code TOTP ou mot de passe) et compte Active Directory (mot de
+   passe, 1.7.5) ; Keycloak repasse par la page de connexion. */
+K.reauthChamp = () => !!(K.me && (K.me.source === 'local' || K.me.source === 'ad'));
 K.reauthInput = () => K.sansTotp()
   ? K.input({ type: 'password', autocomplete: 'current-password', 'aria-label': 'mot de passe du compte' })
   : K.input({ inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, 'aria-label': 'code TOTP à 6 chiffres' });
 K.reauthLabel = () => K.sansTotp() ? 'Mot de passe du compte (ré-authentification)' : 'Code TOTP (ré-authentification)';
 K.reauthVal = (inp) => (inp.type === 'password' ? inp.value : inp.value.trim()) || undefined;
+
+/* QR code SVG du serveur (écran commun des appliances) : inséré sans script ni foreignObject. */
+K.qrNode = function (svgText) {
+  const qr = h('div', { class: 'qr' });
+  if (svgText) {
+    const svg = new DOMParser().parseFromString(svgText, 'image/svg+xml').documentElement;
+    if (svg && svg.nodeName.toLowerCase() === 'svg') { svg.querySelectorAll('script, foreignObject').forEach((n) => n.remove()); qr.append(document.importNode(svg, true)); }
+  }
+  return qr;
+};
+/* QR code, secret par groupes de 4 dessous, URI otpauth repliée (socle-appliances § 2.1). */
+K.blocQr = (svgText, secret, uri) => h('div', { class: 'qr-bloc' }, h('div', { class: 'label-upper' }, 'Scanner le QR code'), K.qrNode(svgText),
+  K.field('Clé secrète', h('code', { class: 'mono qr-secret' }, String(secret || '').replace(/(.{4})(?=.)/g, '$1 ')), 'À saisir dans l\'application si le QR code ne peut pas être scanné.'),
+  K.advanced('Lien otpauth://', h('code', { class: 'mono' }, uri)));
 
 /* ================================================================== confirmation destructive */
 K.confirmDanger = function (title, message, name, onok) {
@@ -606,7 +630,7 @@ K.confirmDanger = function (title, message, name, onok) {
   const totp = K.reauthInput();
   const body = h('div', {}, K.note(message, 'danger'),
     K.field(h('span', {}, 'Saisir ', h('code', {}, name), ' pour confirmer'), inp),
-    K.me && K.me.source === 'local' ? h('div', { class: 'form' }, h('div', { class: 'sep' }), K.field(K.reauthLabel(), totp)) : null);
+    K.reauthChamp() ? h('div', { class: 'form' }, h('div', { class: 'sep' }), K.field(K.reauthLabel(), totp)) : null);
   K.modal(title, body, [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Confirmer', kind: 'btn-danger-fill', icon: 'triangle-alert', action: async () => {
     if (inp.value !== name) { K.toast('Le nom saisi ne correspond pas.', 'error'); return true; }
     await onok(inp.value, K.reauthVal(totp));
@@ -745,7 +769,7 @@ K.showPlan = function (desired, secrets, plan, opts = {}) {
         : K.note('Toutes les étapes sont réversibles : en cas d\'échec, elles sont défaites automatiquement (retour arrière).', 'ok'),
       confirmInputs.length ? h('div', { class: 'confirm-box form' }, h('div', { class: 'label-upper' }, 'Confirmation des opérations destructives'),
         confirmInputs.map((c) => K.field(h('span', {}, 'Saisir ', h('code', {}, c.name)), c.input)),
-        K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null) : null,
+        K.reauthChamp() ? K.field(K.reauthLabel(), totp) : null) : null,
       h('div', { class: 'form' }, K.field('Motif (journal d\'audit)', reason)));
     K.modal('Aperçu du plan', body, [
       { label: 'Annuler', kind: 'btn-ghost', action: () => resolve(null) },
@@ -858,21 +882,33 @@ function topbar() {
       ks ? 'kstore ' + u.kstore.latest.version : '', apt && ks ? ' · ' : '', apt ? K.plural(apt, 'paquet') : ''));
   }
   tb.append(h('button', { class: 'tb-btn', type: 'button', title: 'Rafraîchir', 'aria-label': 'Rafraîchir', onclick: () => K.refresh() }, K.icon('refresh-cw')),
-    h('span', { class: 'tb-lang' }, K.icon('globe', 'ico-sm'), K.langSelect('tb-lang-sel'), K.themeSelect('tb-lang-sel')),
-    userMenu(),
-    h('button', { class: 'tb-btn', type: 'button', title: 'Déconnexion', onclick: async () => {
-      try { const r = await K.post('/api/logout'); K.draft = null; saveDraft(); location.href = r.redirect || '/'; } catch (e) { K.err(e); }
-    } }, K.icon('log-out'), h('span', { class: 'txt' }, 'Déconnexion')));
+    userMenu());
 }
 
-/* Menu utilisateur (clic sur le nom) : « À propos de kstore » (2026-12-20). */
+K.logout = async function () {
+  try { const r = await K.post('/api/logout'); K.draft = null; saveDraft(); location.href = r.redirect || '/'; } catch (e) { K.err(e); }
+};
+K.methodLabel = (src) => ({ local: 'compte local', oidc: 'Keycloak', ad: 'Active Directory', token: 'jeton d\'API' })[src] || src;
+
+/* Menu utilisateur (clic sur le nom), ordre commun des applis (socle-administration-applis § 3.2, 1.7.5) : Mon compte,
+   Langue, Thème, À propos, Déconnexion. */
 function userMenu() {
+  const item = (icon, label, fn) => h('button', { class: 'tb-menu-item', type: 'button', role: 'menuitem', onclick: () => { fermer(); fn(); } }, K.icon(icon), label);
+  const ligne = (icon, label, sel) => h('div', { class: 'tb-menu-row', role: 'group', 'aria-label': label }, K.icon(icon), h('span', { class: 'tb-menu-lbl' }, label), sel);
   const menu = h('div', { class: 'tb-menu', role: 'menu', hidden: true },
-    h('button', { class: 'tb-menu-item', type: 'button', role: 'menuitem', onclick: () => { fermer(); K.about(); } }, K.icon('info'), 'À propos de kstore'));
+    item('user', 'Mon compte', () => K.go('account')),
+    h('div', { class: 'tb-menu-sep' }),
+    ligne('globe', 'Langue', K.langSelect('tb-menu-sel')),
+    ligne('monitor', 'Thème', K.themeSelect('tb-menu-sel')),
+    h('div', { class: 'tb-menu-sep' }),
+    item('info', 'À propos', () => K.go('about')),
+    item('log-out', 'Déconnexion', () => K.logout()));
+  // les sélecteurs ne ferment pas le menu (choix au clavier ou à la souris)
+  menu.querySelectorAll('select').forEach((x) => x.addEventListener('click', (e) => e.stopPropagation()));
   const btn = h('button', { class: 'tb-user', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: 'Menu utilisateur',
     onclick: (e) => { e.stopPropagation(); if (menu.hidden) ouvrir(); else fermer(); } },
   h('span', { class: 'avatar' }, (K.me.name || '?').slice(0, 1).toUpperCase()),
-  h('span', { class: 'txt' }, h('span', { class: 'nm' }, K.me.name), h('span', { class: 'role' }, (K.me.role_label || K.me.role) + (K.me.source === 'local' ? ' · compte local' : ' · Keycloak'))),
+  h('span', { class: 'txt' }, h('span', { class: 'nm' }, K.me.name), h('span', { class: 'role' }, (K.me.role_label || K.me.role) + ' · ' + K.methodLabel(K.me.source))),
   K.icon('chevron-down', 'ico-sm'));
   const ailleurs = (e) => { if (!menu.contains(e.target)) fermer(); };
   function ouvrir() { menu.hidden = false; btn.setAttribute('aria-expanded', 'true'); document.addEventListener('click', ailleurs); }
@@ -880,60 +916,8 @@ function userMenu() {
   return h('span', { class: 'tb-user-wrap' }, btn, menu);
 }
 
-/* Fenêtre « À propos de kstore » (sur le modèle de kcom) : version, auteurs, dépôt, source des mises à jour, et
-   vérification des mises à jour par le mécanisme existant (POST /api/updates/check → tâche → /api/updates/last). */
-K.about = async function () {
-  const a = await K.get('/api/about');
-  const res = h('div', { class: 'about-res' });
-  const montre = (lc) => {
-    K.clear(res);
-    const k = (lc || {}).kstore;
-    if (!k) { res.append(K.note('Aucune vérification des mises à jour faite pour l\'instant.', 'info')); return; }
-    if (!k.ok) res.append(K.note('Vérification en échec : ' + (k.error || '?'), 'warn'));
-    else if (k.available) res.append(K.note(h('span', {}, K.t('Version {v} disponible.', { v: k.latest.version }), ' ',
-      h('a', { href: '#/updates' }, 'Ouvrir la page Mises à jour')), 'warn'));
-    else res.append(K.note(K.t('kstore est à jour (version {v}).', { v: a.version }), 'ok'));
-    const apt = (lc || {}).apt || {};
-    if (apt.count) res.append(K.note(h('span', {}, K.plural(apt.count, 'paquet Debian') + ' ', 'à mettre à jour', ' — ', h('a', { href: '#/updates' }, 'Mises à jour')), 'info'));
-    if (lc.ts) res.append(h('div', { class: 'about-ts' }, 'Dernière vérification : ', K.date(lc.ts)));
-  };
-  montre(a.last_check);
-  const src = a.update_source || {};
-  const body = h('div', { class: 'about' },
-    h('div', { class: 'about-head' }, h('img', { src: '/static/logo.svg?v=' + document.body.dataset.v, alt: '' }),
-      h('div', {}, h('div', { class: 'about-nom' }, h('b', {}, 'k'), 'store'), h('div', { class: 'about-ver' }, K.t('Version {v}', { v: a.version }), ' · ', a.base))),
-    // slogan voulu par l'auteur (2026-12-20) : humour assumé, l'IA peut se tromper comme les humains
-    h('blockquote', { class: 'about-slogan' }, h('p', {}, 'L\'intelligence artificielle est formidable, ne lui faites pas confiance.'),
-      h('p', { class: 'about-slogan-2' }, 'kstore a été écrit avec l\'aide d\'une IA : malgré tous ses talents, elle se trompe parfois, exactement comme les humains. Vérifiez vos sauvegardes 😊')),
-    K.kv([
-      ['Auteurs', a.authors],
-      ['Dépôt', h('a', { href: a.repository, target: '_blank', rel: 'noopener' }, a.repository)],
-      a.license ? ['Licence', h('a', { href: a.license_url, target: '_blank', rel: 'noopener' }, a.license)] : null,
-      ['Source des mises à jour', src.source === 'github' ? 'GitHub (releases)' : src.source === 'gitlab' ? 'GitLab (releases)' : src.source === 'http' ? h('span', {}, 'Serveur HTTP', ' · ', h('span', { class: 'mono' }, src.url || '—')) : 'Fichier déposé (.deb)'],
-    ]),
-    h('div', { class: 'label-upper' }, 'Mises à jour'), res);
-  const verifier = async (close, btn) => {
-    if (!K.can('admin')) { K.toast('Vérification réservée aux administrateurs.', 'warn'); return true; }
-    K.clear(res).append(K.loading('Vérification des mises à jour…'));
-    btn.disabled = true;
-    try {
-      const r = await K.post('/api/updates/check');
-      for (;;) {   // suivi de la tâche, comme K.watchJob (une lecture par seconde)
-        const j = await K.get('/api/jobs/' + encodeURIComponent(r.job));
-        if (j.state !== 'running') break;
-        await new Promise((ok) => setTimeout(ok, 1000));
-      }
-      const lc = await K.get('/api/updates/last');
-      K.upd = lc; topbar();
-      montre(lc);
-    } catch (e) { K.clear(res).append(K.note('Erreur : ' + (e.detail || e.message), 'danger')); }
-    return true;
-  };
-  K.modal('À propos de kstore', body, [
-    { label: 'Fermer', kind: 'btn-ghost' },
-    { label: 'Vérifier les mises à jour', kind: 'btn-primary', icon: 'refresh-cw', action: verifier },
-  ], { icon: 'info', tone: 'system' });
-};
+/* Ancienne fenêtre « À propos » (1.6) : remplacée par la page #/about (1.7.5). */
+K.about = () => K.go('about');
 
 /* Barre d'onglets sous la barre noire (comme NSX) : un onglet par groupe de la navigation, vers sa première page. */
 function subnav(active) {
@@ -943,7 +927,7 @@ function subnav(active) {
   const cur = K.section(active).group;
   const vus = new Set();
   for (const s of K.SECTIONS) {
-    if ((s.admin && !K.can('admin')) || (s.qnap && !(K.me && K.me.materiel)) || vus.has(s.group)) continue;
+    if (s.hidden || (s.admin && !K.can('admin')) || (s.qnap && !(K.me && K.me.materiel)) || vus.has(s.group)) continue;
     vus.add(s.group);
     sn.append(h('a', { class: 'subnav-item' + (s.group === cur ? ' active' : ''), href: '#/' + s.key, 'aria-current': s.group === cur ? 'true' : null }, s.group));
   }
@@ -955,7 +939,7 @@ function sidenav(active) {
   K.clear(nav);
   let group = null, box = null;
   for (const s of K.SECTIONS) {
-    if (s.admin && !K.can('admin')) continue;
+    if (s.hidden || (s.admin && !K.can('admin'))) continue;
     if (s.qnap && !(K.me && K.me.materiel)) continue;   // façade QNAP : menu seulement sur un QNAP reconnu
     if (s.group !== group) { group = s.group; box = h('div', { class: 'nav-group' }, h('div', { class: 'nav-group-title' }, group)); nav.append(box); }
     const a = h('a', { class: 'nav-item' + (s.key === active ? ' active' : ''), href: '#/' + s.key, 'aria-current': s.key === active ? 'page' : null,
@@ -963,7 +947,10 @@ function sidenav(active) {
     K.tone(a, s.sec, '--nav-c'); a.style.setProperty('--nav-rgb', K.SEC_RGB[s.sec]);
     box.append(a);
   }
-  nav.append(h('div', { class: 'nav-foot' }, h('div', {}, h('b', {}, 'kstore ' + (document.body.dataset.v || '')), ' · Debian 13'),
+  const ap = h('a', { class: 'nav-item nav-about' + (active === 'about' ? ' active' : ''), href: '#/about', 'aria-current': active === 'about' ? 'page' : null,
+    onclick: () => document.body.classList.remove('nav-open') }, K.icon('info'), h('span', {}, 'À propos'));
+  K.tone(ap, 'system', '--nav-c'); ap.style.setProperty('--nav-rgb', K.SEC_RGB.system);
+  nav.append(h('div', { class: 'nav-foot' }, ap, h('div', {}, h('b', {}, 'kstore ' + (document.body.dataset.v || '')), ' · Debian 13'),
     h('div', {}, 'Plan → apply avec retour arrière')));
 }
 
@@ -984,17 +971,18 @@ K.route = async function (soft) {
   if (K.setup.needs_enrollment && path !== 'setup') { location.hash = '#/setup'; return; }
   if (!K.me && path !== 'login' && path !== 'setup') {
     try { K.me = await K.api('GET', '/api/me', undefined, { noAuthRedirect: true }); } catch (_) { K.me = null; }
-    if (!K.me) { location.hash = '#/login' + (path ? '?next=' + encodeURIComponent(raw) : ''); return; }
+    if (!K.me && path === 'about') { /* À propos : accessible sans session (1.7.5) */ }
+    else if (!K.me) { location.hash = '#/login' + (path ? '?next=' + encodeURIComponent(raw) : ''); return; }
     // langue du profil (enregistrée côté serveur) ; sans préférence encore, celle du navigateur y est inscrite
     let choisie = null;
     try { choisie = sessionStorage.getItem('kstore.lang.choisie'); sessionStorage.removeItem('kstore.lang.choisie'); } catch (_) { /* ignoré */ }
-    if (!choisie && K.me.lang && K.me.lang !== K.lang) await K.setLang(K.me.lang, { save: false, redraw: false });
-    else if (K.me.lang !== K.lang) { K.me.lang = K.lang; K.put('/api/me/lang', { lang: K.lang }).catch(() => {}); }
-    K.loadUpdates();
+    if (K.me && !choisie && K.me.lang && K.me.lang !== K.lang) await K.setLang(K.me.lang, { save: false, redraw: false });
+    else if (K.me && K.me.lang !== K.lang) { K.me.lang = K.lang; K.put('/api/me/lang', { lang: K.lang }).catch(() => {}); }
+    if (K.me) K.loadUpdates();
   }
   const name = path || (K.me ? 'dashboard' : 'login');
   const page = K.pages[name] || K.pages.dashboard;
-  const bare = name === 'login' || name === 'setup';
+  const bare = name === 'login' || name === 'setup' || !K.me;
   shell(bare);
   K.cur = K.pages[name] ? name : 'dashboard';
   document.body.dataset.section = bare ? 'dashboard' : K.section(K.cur).sec;

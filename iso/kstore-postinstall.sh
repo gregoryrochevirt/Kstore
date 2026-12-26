@@ -33,6 +33,10 @@ if [ "$PROFIL" = kstore ]; then
   # version installée conservée : nécessaire au retour arrière de la première mise à jour par l'interface
   install -d -m 0700 /var/lib/kstore-agent/debs
   cp "$D"/kstore_*.deb /var/lib/kstore-agent/debs/
+  # sudo de kstore-ops limité à kstore-ctl (/etc/sudoers.d/kstore-ops, livré par le paquet) : l'installateur Debian
+  # l'a mis dans le groupe sudo (root désactivé). Gardé seulement si une clé SSH a été fournie (--ssh-key ou clés du
+  # fichier de configuration : accès de maintenance ouvert dès l'installation, outillage du lab).
+  if [ ! -s "$D/authorized_keys" ]; then gpasswd -d kstore-ops sudo || true; fi
 else
   # contrôleur Samba AD de test : provisionné au premier démarrage (réseau et nom définitifs)
   apt-get install -y samba-ad-dc krb5-user winbind smbclient ldb-tools chrony netplan.io systemd-resolved

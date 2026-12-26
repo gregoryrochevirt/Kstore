@@ -1,0 +1,7 @@
+# kstore — compte console kstore-ops (socle des appliances, procédure de secours) : hors accès SSH de maintenance, il
+# n'a le droit sudo que sur les sous-commandes de secours de kstore-ctl (« sudo kstore-ctl reset-admin »,
+# « sudo kstore-ctl enroll-code [--new] »), avec son mot de passe ; les autres sous-commandes (call, self-update…)
+# donneraient un accès root de fait. L'ouverture de l'accès
+# SSH de maintenance (page Accès & sécurité) le rend membre du groupe sudo le temps du diagnostic, la fermeture l'en
+# retire ; une installation construite avec une clé SSH (--ssh-key) le laisse dans le groupe sudo.
+kstore-ops ALL=(root) /usr/sbin/kstore-ctl reset-admin, /usr/sbin/kstore-ctl enroll-code, /usr/sbin/kstore-ctl enroll-code --new

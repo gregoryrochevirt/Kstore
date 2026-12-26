@@ -24,7 +24,8 @@ Demo instance with sample data (generic names, documentation addresses), light a
 | **NFS / SMB shares**: SMB ACLs and previous versions, NFS exports and their live state<br>![NFS / SMB shares](docs/screenshots/shares-en-light.png) | **iSCSI / NVMe-over-TCP** targets for hypervisors (French)<br>![iSCSI / NVMe](docs/screenshots/block-fr-dark.png) |
 | **Snapshots**: scheduled policies with retention, browsable snapshots<br>![Snapshots](docs/screenshots/snapshots-en-dark.png) | **Network**: bonds, VLANs, bridges, trial with automatic rollback<br>![Network](docs/screenshots/network-en-light.png) |
 | **Ports and network flows** per deployment option<br>![Ports](docs/screenshots/ports-en-dark.png) | **Ports**, 2-node HA cluster with witness (French)<br>![Ports, HA cluster](docs/screenshots/ports-fr-light.png) |
-| **About kstore**: version, authors, license, update check<br>![About](docs/screenshots/about-en-light.png) | **About** in French, dark theme<br>![About in French](docs/screenshots/about-fr-dark.png) |
+| **About kstore** page: version, authors, license, update check<br>![About](docs/screenshots/about-en-light.png) | **About** in French, dark theme<br>![About in French](docs/screenshots/about-fr-dark.png) |
+| **My account**: password, two-factor authentication with QR code<br>![My account](docs/screenshots/account-en-dark.png) | **First-start wizard** (French): enrollment code, administrator account, two-factor authentication, machine, central access<br>![First-start wizard](docs/screenshots/setup-fr-light.png) |
 
 High availability, captured on a test cluster (addresses masked):
 
@@ -56,10 +57,13 @@ High availability, captured on a test cluster (addresses masked):
   over a dedicated restricted SSH, with retention and bandwidth limit.
 
 **Identities and access**
-- Local users and groups, Active Directory join (winbind), optional Keycloak / OpenID Connect sign-in with group →
-  role mapping (admin / operator / reader).
+- Local users and groups, Active Directory join (winbind) for shares.
+- Web interface sign-in: local account, optional Keycloak / OpenID Connect and optional Active Directory over LDAPS
+  (service bind account, nested groups), each with group → role mapping (admin / operator / reader). Sign-in methods
+  are enabled in *Access & security*.
 - A local break-glass admin account is always available, with optional TOTP two-factor authentication (QR code);
-  API tokens; tamper-evident audit log (SHA-256 chained, also sent to syslog).
+  *My account* page (change password, enable / disable two-factor authentication); API tokens; tamper-evident audit
+  log (SHA-256 chained, also sent to syslog).
 
 **Safe changes**
 - Every change goes through *desired state → plan → apply*: you see the plan before applying it, destructive steps
@@ -141,12 +145,15 @@ file); with a complete configuration file it asks no question at all.
 1. Boot the machine on the ISO (DHCP network with Internet access to `deb.debian.org`, which provides the packages,
    ZFS included). Secure Boot must be disabled (the ZFS module is unsigned).
 2. When installation is finished the machine reboots; the console shows `https://<ip>/` and an **enrollment code**.
-3. Open that address, enter the code and create the local admin account; two-factor authentication (TOTP) is
-   offered with a QR code and the secret written below it.
+3. Open that address: the first-start wizard asks for the code, then creates the administrator account, two-factor
+   authentication (TOTP, QR code with the secret written below it, optional), the machine settings (host name, time
+   zone, NTP) and, optionally, Keycloak or Active Directory sign-in. The `kstore-ops` console account gets the same
+   password.
 
 The installer uses a French locale and keyboard by default; the web interface follows the browser language.
-SSH is closed by default (key-only, console account locked); a maintenance SSH access can be opened temporarily from
-*Access & security*.
+SSH is closed by default (key-only); a maintenance SSH access can be opened temporarily from *Access & security*.
+On the console, `kstore-ops` may only run `sudo kstore-ctl reset-admin` and `sudo kstore-ctl enroll-code` (full sudo
+only while the maintenance SSH access is open).
 
 ### OVA
 

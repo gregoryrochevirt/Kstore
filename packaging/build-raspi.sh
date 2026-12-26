@@ -152,8 +152,11 @@ cp "$D"/kstore_*.deb /var/lib/kstore-agent/debs/
 install -d -m 0755 /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' > /etc/ssh/sshd_config.d/10-kstore.conf
 rm -f /etc/ssh/ssh_host_*
-# compte console kstore-ops (sudo) : mot de passe seulement si un hash est fourni, clé SSH si fournie
-id kstore-ops >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo kstore-ops
+# compte console kstore-ops : mot de passe seulement si un hash est fourni, clé SSH si fournie
+# groupe sudo seulement avec une clé SSH (accès de maintenance ouvert dès la construction) ; sinon sudo limité à
+# /usr/sbin/kstore-ctl (/etc/sudoers.d/kstore-ops, livré par le paquet)
+id kstore-ops >/dev/null 2>&1 || useradd -m -s /bin/bash kstore-ops
+if [ -s "$D/authorized_keys" ]; then usermod -aG sudo kstore-ops; else gpasswd -d kstore-ops sudo 2>/dev/null || true; fi
 if [ -s "$D/pwhash" ]; then usermod -p "$(cat "$D/pwhash")" kstore-ops; else usermod -L kstore-ops; fi
 if [ -s "$D/authorized_keys" ]; then
   install -d -m 0700 -o kstore-ops -g kstore-ops /home/kstore-ops/.ssh

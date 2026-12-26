@@ -119,6 +119,16 @@ button.tb-user:hover { background: #1b2a32; }
 .tb-menu-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 14px; background: none; border: 0;
   color: var(--text); font: inherit; font-size: 14px; cursor: pointer; text-align: left; }
 .tb-menu-item:hover, .tb-menu-item:focus-visible { background: #1b2a32; outline: none; }
+.tb-menu-sep { height: 1px; margin: 4px 0; background: var(--line-soft); }
+.tb-menu-row { display: flex; align-items: center; gap: 10px; padding: 5px 14px; color: var(--text); font-size: 14px; }
+.tb-menu-row .tb-menu-lbl { flex: 1; }
+.tb-menu-row select.input.tb-menu-sel { width: auto; height: 30px; font-size: 13px; padding: 0 22px 0 4px; background-position: right 2px center; }
+.nav-foot .nav-about { margin: 0 -14px 6px; }
+/* page À propos (1.7.5) et Mon compte */
+.about-page { max-width: 760px; }
+.about-page .about-head img { width: 64px; height: 64px; }
+.about-bare { max-width: 760px; margin: 40px auto; padding: 0 16px; }
+.wiz-recap dt { min-width: 180px; }
 .about-head { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
 .about-head img { width: 48px; height: 48px; }
 .about-nom { font-size: 24px; line-height: 1.1; }

@@ -196,7 +196,7 @@
     const totp = K.reauthInput();
     K.modal('Quitter ' + d.realm, K.form(K.note('Les partages SMB redeviennent locaux ; les droits accordés aux groupes du domaine ne seront plus résolus.', 'danger'),
       K.advanced('Supprimer aussi le compte machine dans l\'annuaire', K.row(K.field('Compte du domaine', user, 'facultatif'), K.field('Mot de passe', pw))),
-      K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null),
+      K.reauthChamp() ? K.field(K.reauthLabel(), totp) : null),
     [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Quitter le domaine', kind: 'btn-danger-fill', icon: 'log-out', action: async () => {
       const r = await K.post('/api/directory/leave', { user: user.value.trim() || null, password: pw.value || null, totp: K.reauthVal(totp) });
       await K.watchJob(r.job, 'Sortie du domaine', { icon: 'log-out' }); K.refresh();

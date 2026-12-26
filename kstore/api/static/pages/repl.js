@@ -9,7 +9,7 @@
     weekly: K.t('chaque {j} à {h}', { j: K.t((JOURS.find((j) => j[0] === r.weekday) || [0, r.weekday])[1]), h: r.at }) })[r.schedule] || r.schedule;
   const capables = (d) => (d.volumes || []).filter((v) => (v.zpool && v.fs === 'zfs') || (v.vg && v.thin && ['ext4', 'xfs'].includes(v.fs)));
   const quand = (t) => t ? K.date(t) + ' (' + K.ago(t) + ')' : '—';
-  const totpChamp = () => K.me && K.me.source === 'local' ? K.reauthInput() : null;
+  const totpChamp = () => K.reauthChamp() ? K.reauthInput() : null;
   const etatPill = (e) => !e || !e.state ? K.pill('jamais lancée', 'off') : e.running || e.state === 'running' ? K.pill('en cours', 'info', 'activity')
     : e.state === 'ok' ? K.pill('à jour', 'ok') : K.pill('échec', 'danger');
 

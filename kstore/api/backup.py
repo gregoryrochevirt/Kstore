@@ -19,7 +19,17 @@ from ..schema import DesiredState
 from . import agent, db
 
 EXCLUS = {'enroll-code', 'session.key'}
-REGLAGES = ('oidc', 'updates')
+REGLAGES = ('oidc', 'ad', 'updates')
+# comptes locaux sans double authentification (1.7.4) : réglage « totp-off:<compte> » exporté avec eux (1.7.5)
+PREFIXES = ('totp-off:',)
+
+
+def _reglages() -> dict:
+    out = {k: db.get_setting(k) for k in REGLAGES if db.get_setting(k) is not None}
+    for r in db.q('SELECT key FROM setting'):
+        if r['key'].startswith(PREFIXES):
+            out[r['key']] = db.get_setting(r['key'])
+    return out
 
 
 def _key(passphrase: str, salt: bytes) -> bytes:
@@ -40,7 +50,7 @@ def export(passphrase: str, desired: dict) -> dict:
     salt, nonce = os.urandom(16), os.urandom(12)
     ct = AESGCM(_key(passphrase, salt)).encrypt(nonce, json.dumps(payload).encode(), b'kstore-config-1')
     return {'kstore_config': 1, 'created': int(time.time()), 'host': socket.gethostname(), 'version': __version__,
-            'desired': desired, 'settings': {k: db.get_setting(k) for k in REGLAGES if db.get_setting(k) is not None},
+            'desired': desired, 'settings': _reglages(),
             'files': agent.call('config.files'),
             'secrets': {'kdf': 'scrypt-n15-r8-p1', 'cipher': 'AES-256-GCM', 'salt': base64.b64encode(salt).decode(),
                         'nonce': base64.b64encode(nonce).decode(), 'ct': base64.b64encode(ct).decode()}}
@@ -62,7 +72,7 @@ def load(doc: dict, passphrase: str) -> dict:
 
 def restore(loaded: dict):
     for k, v in loaded['settings'].items():
-        if k in REGLAGES:
+        if k in REGLAGES or k.startswith(PREFIXES):
             db.set_setting(k, v)
     for name, val in loaded['payload']['api_secrets'].items():
         if name not in EXCLUS and val is not None:

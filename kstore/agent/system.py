@@ -287,6 +287,9 @@ def updates_changelog(package: str) -> str:
 # --------------------------------------------------------------------------------------------- accès SSH de maintenance
 # Une OVA / ISO générique / image Pi livre le compte console « kstore-ops » verrouillé et sans clé : l'administrateur
 # l'ouvre ici (clé publique + mot de passe sudo facultatif) pour un diagnostic root, et le referme ensuite.
+# sudo (1.7.5, socle des appliances § 3.2) : hors maintenance, kstore-ops n'a le droit sudo que sur /usr/sbin/kstore-ctl
+# (/etc/sudoers.d/kstore-ops, livré par le paquet) ; l'ouverture de l'accès SSH le rend membre du groupe sudo
+# (diagnostic root : « sudo -i »), la fermeture l'en retire.
 SSH_USER = 'kstore-ops'
 SSH_KEY_RE = re.compile(r'^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|'
                         r'sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]{60,8000}={0,3}( [!-~][ -~]{0,199})?$')
@@ -314,7 +317,17 @@ def ssh_access_info() -> dict:
     st = run(['passwd', '-S', SSH_USER], check=False, quiet=True).stdout.split()
     ssh = unit_props('ssh.service')
     return {'user': SSH_USER, 'keys': cles, 'password': (st[1] if len(st) > 1 else '?') == 'P',
-            'ssh_active': ssh.get('ActiveState') == 'active'}
+            'ssh_active': ssh.get('ActiveState') == 'active',
+            'sudo': 'complet' if _sudo_complet() else 'kstore-ctl'}
+
+
+def _sudo_complet() -> bool:
+    """kstore-ops membre du groupe sudo (droit root complet) ; sinon seul /usr/sbin/kstore-ctl lui est permis."""
+    import grp
+    try:
+        return SSH_USER in grp.getgrnam('sudo').gr_mem
+    except KeyError:
+        return False
 
 
 def ssh_access_set(keys: list, password: str | None, enabled: bool) -> dict:
@@ -322,7 +335,10 @@ def ssh_access_set(keys: list, password: str | None, enabled: bool) -> dict:
     if not enabled:
         if os.path.lexists(ak):
             os.unlink(ak)
-        run(['usermod', '-L', SSH_USER])
+        # 1.7.5 : le mot de passe n'est plus verrouillé à la fermeture : c'est celui du compte console de secours
+        # (même mot de passe que le compte administrateur, console.account) ; SSH refuse les mots de passe
+        # (PasswordAuthentication no) et le sudo revient à « kstore-ctl reset-admin / enroll-code »
+        run(['gpasswd', '-d', SSH_USER, 'sudo'], check=False)   # absent du groupe : sans effet
         return ssh_access_info()
     if not isinstance(keys, list) or not 1 <= len(keys) <= 20:
         raise PlanError('une à vingt clés publiques SSH')
@@ -342,8 +358,32 @@ def ssh_access_set(keys: list, password: str | None, enabled: bool) -> dict:
     os.chown(os.path.dirname(ak), p.pw_uid, p.pw_gid)
     os.chmod(os.path.dirname(ak), 0o700)
     write_atomic(ak, ''.join(k + '\n' for k in propres), mode=0o600, owner=(p.pw_uid, p.pw_gid))
+    run(['usermod', '-aG', 'sudo', SSH_USER])                   # diagnostic root : ssh kstore-ops@<ip> ; sudo -i
     systemctl('enable', '--now', 'ssh.service', check=False)
     return ssh_access_info()
+
+
+def console_account(password: str | None) -> dict:
+    """Compte console kstore-ops (socle des appliances § 3.2) : quand le compte admin est créé par l'assistant web
+    (mot de passe OVF vide) ou change de mot de passe, kstore-ops prend le même mot de passe et est déverrouillé
+    (secours : console, puis sudo kstore-ctl reset-admin). Dans tous les cas la bannière de la console est réécrite
+    (plus de code d'enrôlement une fois le compte créé) et agetty la relit."""
+    import pwd
+    console, detail = False, 'mot de passe console inchangé'
+    if password is not None:
+        if not isinstance(password, str) or not 12 <= len(password) <= 128 or any(c in password for c in ':\n\r'):
+            raise PlanError('mot de passe console : 12 à 128 caractères, sans « : » ni retour à la ligne')
+        try:
+            pwd.getpwnam(SSH_USER)
+        except KeyError:
+            detail = f'compte console {SSH_USER} absent : mot de passe console inchangé'
+        else:
+            run(['chpasswd'], input=f'{SSH_USER}:{password}\n', secrets=(password,))
+            run(['usermod', '-U', SSH_USER], check=False)
+            console, detail = True, f'compte console {SSH_USER} : même mot de passe que le compte administrateur'
+    from .. import cli
+    cli.banniere()
+    return {'ok': True, 'console': console, 'detail': detail + ' ; bannière de la console réécrite'}
 
 
 def reboot():
@@ -389,6 +429,20 @@ def tls_selfsigned(force: bool = False):
     _tls_perms(f'{TLS_DIR}/key.pem.new', f'{TLS_DIR}/cert.pem.new')
     os.replace(f'{TLS_DIR}/key.pem.new', f'{TLS_DIR}/key.pem')
     os.replace(f'{TLS_DIR}/cert.pem.new', f'{TLS_DIR}/cert.pem')
+    _banniere_rafraichir()
+
+
+def _banniere_rafraichir():
+    """Certificat remplacé : la bannière de la console (empreinte du certificat, socle § 3.1) est réécrite si elle
+    existe déjà (premier démarrage : kstore-ctl firstboot l'écrit lui-même après le fichier de configuration)."""
+    from .. import cli
+    if not os.path.exists(cli.ISSUE):
+        return
+    try:
+        cli.banniere()
+    except Exception as e:                     # la bannière ne doit jamais faire échouer l'installation du certificat
+        from .sysrun import log
+        log(f'bannière de la console non réécrite : {e}')
 
 
 def _tls_perms(key, cert):
@@ -423,6 +477,7 @@ def _tls_ecrire(cert_pem: str, key_pem: str):
     _tls_perms(f'{TLS_DIR}/key.pem.new', f'{TLS_DIR}/cert.pem.new')
     os.replace(f'{TLS_DIR}/key.pem.new', f'{TLS_DIR}/key.pem')
     os.replace(f'{TLS_DIR}/cert.pem.new', f'{TLS_DIR}/cert.pem')
+    _banniere_rafraichir()
 
 
 

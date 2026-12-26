@@ -25,7 +25,8 @@ sombre, français et anglais.
 | **Partages NFS / SMB**<br>![Partages](docs/screenshots/shares-en-light.png) | **iSCSI / NVMe-over-TCP**<br>![iSCSI / NVMe](docs/screenshots/block-fr-dark.png) |
 | **Snapshots** : politiques planifiées et rétention<br>![Snapshots](docs/screenshots/snapshots-en-dark.png) | **Réseau** : agrégats, VLAN, ponts, essai avec retour arrière automatique<br>![Réseau](docs/screenshots/network-en-light.png) |
 | **Ports et flux réseau**, cluster HA à 2 nœuds et témoin<br>![Ports](docs/screenshots/ports-fr-light.png) | **Ports**, kstore seul (anglais)<br>![Ports](docs/screenshots/ports-en-dark.png) |
-| **À propos de kstore** (thème sombre)<br>![À propos](docs/screenshots/about-fr-dark.png) | **About** en anglais, thème clair<br>![About](docs/screenshots/about-en-light.png) |
+| **Page À propos** (thème sombre)<br>![À propos](docs/screenshots/about-fr-dark.png) | **About** en anglais, thème clair<br>![About](docs/screenshots/about-en-light.png) |
+| **Mon compte** (anglais, sombre) : mot de passe, double authentification avec QR code<br>![Mon compte](docs/screenshots/account-en-dark.png) | **Assistant de premier démarrage** : code d'enrôlement, compte administrateur, double authentification, machine, accès centralisé<br>![Assistant](docs/screenshots/setup-fr-light.png) |
 
 Haute disponibilité, captures d'un cluster de test (adresses masquées) :
 
@@ -58,10 +59,13 @@ Haute disponibilité, captures d'un cluster de test (adresses masquées) :
   après coupure, par un SSH dédié et restreint, avec rétention et limite de débit.
 
 **Identités et accès**
-- Utilisateurs et groupes locaux, jonction Active Directory (winbind), connexion Keycloak / OpenID Connect facultative
-  avec correspondance groupes → rôles (admin / operator / reader).
-- Compte admin local de secours toujours disponible, double authentification TOTP facultative (QR code) ; jetons
-  d'API ; journal d'audit infalsifiable (chaîné en SHA-256, aussi envoyé à syslog).
+- Utilisateurs et groupes locaux, jonction Active Directory (winbind) pour les partages.
+- Connexion à l'interface web : compte local, Keycloak / OpenID Connect facultatif et Active Directory en LDAPS
+  facultatif (compte de liaison, groupes imbriqués), chacun avec correspondance groupes → rôles (admin / operator /
+  reader). Les méthodes d'accès s'activent dans *Accès & sécurité*.
+- Compte admin local de secours toujours disponible, double authentification TOTP facultative (QR code) ; page
+  *Mon compte* (mot de passe, activer / désactiver la double authentification) ; jetons d'API ; journal d'audit
+  infalsifiable (chaîné en SHA-256, aussi envoyé à syslog).
 
 **Changements sûrs**
 - Chaque changement suit *état désiré → plan → apply* : le plan s'affiche avant d'être appliqué, les opérations
@@ -145,11 +149,14 @@ configuration facultatif) ; avec un fichier de configuration complet, il ne pose
 1. Démarrer la machine sur l'ISO (réseau DHCP avec accès Internet à `deb.debian.org`, qui fournit les paquets, ZFS
    compris). Le Secure Boot doit être désactivé (module ZFS non signé).
 2. À la fin, la machine redémarre ; la console affiche `https://<ip>/` et un **code d'enrôlement**.
-3. Ouvrir cette adresse, saisir le code et créer le compte admin local ; la double authentification (TOTP) est
-   proposée avec un QR code et le secret écrit dessous.
+3. Ouvrir cette adresse : l'assistant de premier démarrage demande le code, puis crée le compte administrateur, la
+   double authentification (TOTP, QR code avec le secret écrit dessous, facultative), règle la machine (nom, fuseau
+   horaire, NTP) et, en option, la connexion Keycloak ou Active Directory. Le compte console `kstore-ops` prend le
+   même mot de passe.
 
-SSH est fermé par défaut (clé seulement, compte console verrouillé) ; un accès SSH de maintenance s'ouvre
-temporairement depuis *Accès & sécurité*.
+SSH est fermé par défaut (clé seulement) ; un accès SSH de maintenance s'ouvre temporairement depuis *Accès &
+sécurité*. En console, `kstore-ops` ne peut lancer que `sudo kstore-ctl reset-admin` et `sudo kstore-ctl enroll-code`
+(sudo complet seulement pendant l'ouverture de l'accès SSH de maintenance).
 
 ### OVA
 

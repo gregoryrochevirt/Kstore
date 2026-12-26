@@ -21,6 +21,52 @@
     });
   }
 
+  /* Formulaire Active Directory (LDAPS) de la connexion à l'interface (1.7.5) : page Accès & sécurité et étape « Accès
+     centralisé » de l'assistant. opts.test : bouton Tester (liaison + identifiant d'essai) ; opts.onSaved après
+     enregistrement ; opts.enable : case « Activer » (assistant). */
+  K.adForm = function (ad, secretSet, opts = {}) {
+    const r = ad.roles || {};
+    const srv = h('textarea', { class: 'input mono', rows: 2, spellcheck: 'false', 'aria-label': 'serveurs LDAPS', placeholder: 'ldaps://dc01.exemple.lan:636' });
+    srv.value = (ad.servers || []).join('\n');
+    const base = K.input({ value: ad.base_dn || '', placeholder: 'DC=exemple,DC=lan' });
+    const bind = K.input({ value: ad.bind_dn || '', placeholder: 'svc-kstore@exemple.lan' });
+    const bpw = K.input({ type: 'password', autocomplete: 'off' });
+    const attr = K.select([['sAMAccountName', 'sAMAccountName'], ['userPrincipalName', 'userPrincipalName'], ['uid', 'uid'], ['mail', 'mail']], ad.user_attr || 'sAMAccountName');
+    const stls = K.check('StartTLS (serveurs ldap://)', !!ad.starttls);
+    const vtls = K.check('Vérifier le certificat du serveur', ad.verify_tls !== false, {}, 'Recommandé. Décoché : connexion chiffrée mais serveur non authentifié.');
+    const ca = h('textarea', { class: 'input mono', rows: 4, spellcheck: 'false', 'aria-label': 'certificat de l\'autorité', placeholder: '-----BEGIN CERTIFICATE-----' });
+    ca.value = ad.ca_pem || '';
+    const fa = K.input({ value: (r.admin || []).join(', ') }), fo = K.input({ value: (r.operator || []).join(', ') }), fr = K.input({ value: (r.reader || []).join(', ') });
+    const act = opts.enable ? K.check('Activer la connexion Active Directory', true) : null;
+    const corps = () => ({ servers: K.lines(srv.value), base_dn: base.value.trim(), bind_dn: bind.value.trim(), bind_password: bpw.value || undefined,
+      user_attr: attr.value, starttls: stls.input.checked, verify_tls: vtls.input.checked, ca_pem: ca.value.trim(),
+      roles: { admin: K.lines(fa.value), operator: K.lines(fo.value), reader: K.lines(fr.value) }, ...(act ? { enabled: act.input.checked } : {}) });
+    const tu = K.input({ autocomplete: 'off' }), tp = K.input({ type: 'password', autocomplete: 'off' });
+    const res = h('div', {});
+    const f = K.form(
+      ad.enabled !== undefined && !opts.enable ? h('div', { class: 'inline' }, ad.enabled ? K.pill('activé', 'ok') : K.pill('désactivé', 'off'),
+        secretSet ? K.pill('mot de passe de liaison enregistré', 'ok', 'key-round') : K.pill('mot de passe de liaison absent', 'warn', 'key-round')) : null,
+      act ? act.el : null,
+      K.field('Serveurs (un par ligne)', srv, 'ldaps://dc01.exemple.lan:636 ; plusieurs serveurs : essayés dans l\'ordre'),
+      K.row(K.field('Base de recherche', base), K.field('Attribut de l\'identifiant', attr)),
+      K.row(K.field('Compte de liaison', bind, 'DN ou UPN d\'un compte de service en lecture'), K.field('Mot de passe du compte de liaison', bpw, secretSet ? 'enregistré — vide = inchangé' : 'non enregistré')),
+      h('div', { class: 'label-upper' }, 'Rôles donnés par les groupes (séparés par des virgules)'),
+      K.row(K.field('Administrateur', fa), K.field('Opérateur', fo, 'partages, quotas et snapshots'), K.field('Lecture', fr, 'consultation seule')),
+      K.advanced('Certificat et chiffrement', vtls.el, stls.el, K.field('Certificat de l\'autorité (PEM, facultatif)', ca, 'vide = autorités du système')),
+      opts.test ? K.advanced('Tester avec un compte', K.row(K.field('Identifiant d\'essai', tu), K.field('Mot de passe d\'essai', tp)), res) : null,
+      h('div', { class: 'btn-row' },
+        opts.test ? K.btn('Tester', async () => {
+          const t = await K.post('/api/access/ad/test', { username: tu.value.trim() || undefined, password: tp.value || undefined });
+          tp.value = '';
+          K.clear(res).append(K.note(K.t('Liaison réussie sur {s} en {ms} ms.', { s: t.server || '?', ms: t.ms }) +
+            (t.user ? ' ' + K.t('Utilisateur {u} : rôle {r} ; groupes : {g}.', { u: t.user, r: t.role ? K.t({ admin: 'Administrateur', operator: 'Opérateur', reader: 'Lecture' }[t.role]) : K.t('aucun'), g: (t.groups || []).join(', ') || '—' }) : ''), t.user && !t.role ? 'warn' : 'ok'));
+        }, '', {}, 'search') : null,
+        opts.noSave ? null : K.btn('Enregistrer', async () => { await K.put('/api/access/ad', corps()); bpw.value = ''; if (opts.onSaved) opts.onSaved(); }, 'btn-primary', {}, 'save')));
+    f.corps = corps;
+    f.actif = () => (act ? act.input.checked : true);
+    return f;
+  };
+
   /* ================================================================== Système : machine, services, certificat */
   K.pages.system = {
     title: 'Système',
@@ -320,37 +366,62 @@
       const [a, ssh, integ] = await Promise.all([K.get('/api/access'), K.get('/api/access/ssh').catch(() => null),
         K.get('/api/v1/vsphere/integration').catch(() => null)]);
       const c = a.oidc || {}, roles = c.roles || {};
-      el.append(K.pageHead('Accès & sécurité', 'Keycloak OIDC, compte local de secours, jetons d\'API',
+      const ad = a.ad || {}, adr = ad.roles || {};
+      el.append(K.pageHead('Accès & sécurité', 'Keycloak (OIDC), Active Directory (LDAPS), comptes locaux de secours, jetons d\'API',
         K.can('admin') ? [K.btn('Nouveau jeton', () => newToken(), 'btn-primary', {}, 'plus')] : null,
-        { stats: [['key-round', c.enabled ? 'activé' : 'désactivé', 'Keycloak'], ['shield-check', String((a.local_admins || []).length), 'compte de secours'],
-          ['fingerprint', String((a.tokens || []).length), 'jetons d\'API']] }));
-      const en = K.check('Connexion Keycloak activée', c.enabled);
+        { stats: [['key-round', c.enabled ? 'activé' : 'désactivé', 'Keycloak'], ['building-2', ad.enabled ? 'activé' : 'désactivé', 'Active Directory'],
+          ['shield-check', String((a.local_admins || []).length), 'compte de secours'], ['fingerprint', String((a.tokens || []).length), 'jetons d\'API']] }));
+
+      // ------------------------------------------------------------------ 1. méthodes d'accès (interrupteurs)
+      const methode = (icon, nom, sous, on, fn) => {
+        const sw = K.check(on ? 'activé' : 'désactivé', on, fn ? {} : { disabled: true });
+        if (fn) sw.input.addEventListener('change', async () => {
+          sw.input.disabled = true;
+          try { await fn(sw.input.checked); K.toast(K.t('{m} : {e}.', { m: K.t(nom), e: K.t(sw.input.checked ? 'activé' : 'désactivé') }), 'ok'); K.setup = null; K.refresh(); }
+          catch (e) { sw.input.checked = !sw.input.checked; K.err(e); } finally { sw.input.disabled = false; }
+        });
+        return h('div', { class: 'rel methode' }, K.tile(icon, 'system'), h('div', { class: 'r-main' }, h('b', {}, nom), h('div', { class: 'r-sub' }, sous)), h('div', { class: 'switch' }, sw.el));
+      };
+      el.append(K.card('Méthodes d\'accès', h('div', { class: 'form' },
+        methode('key-round', 'Keycloak (OIDC)', c.issuer ? c.issuer : 'non configuré', !!c.enabled, (on) => K.put('/api/access/oidc', { enabled: on })),
+        methode('building-2', 'Active Directory (LDAPS)', (ad.servers || []).length ? ad.servers.join(', ') : 'non configuré', !!ad.enabled, (on) => K.put('/api/access/ad', { enabled: on })),
+        methode('shield-check', 'Comptes locaux', 'toujours actif : secours quand Keycloak ou l\'annuaire sont injoignables', true, null)), null, 'log-in'));
+
+      // ------------------------------------------------------------------ 2. Keycloak
       const iss = K.input({ value: c.issuer || '' }), cid = K.input({ value: c.client_id || '' });
       const sec = K.input({ type: 'password', autocomplete: 'off' });
       const claim = K.input({ value: c.groups_claim || 'groups' });
       const pub = K.input({ value: c.public_url || '' });
       const ra = K.input({ value: (roles.admin || []).join(', ') }), ro = K.input({ value: (roles.operator || []).join(', ') }), rr = K.input({ value: (roles.reader || []).join(', ') });
       el.append(K.card('Keycloak (OIDC)', K.form(
-        h('div', { class: 'inline' }, en.el, c.enabled ? K.pill('activé', 'ok') : K.pill('désactivé', 'off'), a.secret_set ? K.pill('secret enregistré', 'ok', 'key-round') : K.pill('secret absent', 'warn', 'key-round')),
+        h('div', { class: 'inline' }, c.enabled ? K.pill('activé', 'ok') : K.pill('désactivé', 'off'), a.secret_set ? K.pill('secret enregistré', 'ok', 'key-round') : K.pill('secret absent', 'warn', 'key-round')),
         K.row(K.field('Issuer', iss, 'ex. https://sso.exemple.lan/realms/exemple'), K.field('Client', cid)),
         K.field('Secret du client', sec, a.secret_set ? 'enregistré — vide = inchangé' : 'non enregistré'),
         h('div', { class: 'label-upper' }, 'Rôles donnés par les groupes (séparés par des virgules)'),
         K.row(K.field('Administrateur', ra), K.field('Opérateur', ro, 'partages, quotas et snapshots'), K.field('Lecture', rr, 'consultation seule')),
         K.advanced('Options avancées', K.row(K.field('Claim des groupes', claim), K.field('URL publique (facultatif)', pub, 'si l\'interface est publiée derrière un proxy')),
           K.field('URI de redirection à déclarer dans Keycloak', h('code', { class: 'mono' }, a.redirect_uri))),
-        K.note('Le compte local de secours reste toujours disponible, même si Keycloak est injoignable.'),
-        h('div', { class: 'btn-row' }, K.btn('Tester la découverte', async () => { const r = await K.post('/api/access/oidc/test'); K.toast('OK : ' + r.issuer, 'ok'); }, '', {}, 'search'),
+        h('div', { class: 'btn-row' }, K.btn('Tester', async () => { const r = await K.post('/api/access/oidc/test'); K.toast('OK : ' + r.issuer, 'ok'); }, '', {}, 'search'),
           K.btn('Enregistrer', async () => {
-            await K.put('/api/access/oidc', { enabled: en.input.checked, issuer: iss.value.trim(), client_id: cid.value.trim(), client_secret: sec.value || undefined,
+            await K.put('/api/access/oidc', { issuer: iss.value.trim(), client_id: cid.value.trim(), client_secret: sec.value || undefined,
               groups_claim: claim.value.trim(), public_url: pub.value.trim(), roles: { admin: K.lines(ra.value), operator: K.lines(ro.value), reader: K.lines(rr.value) } });
             K.toast('Configuration Keycloak enregistrée.', 'ok'); K.setup = null; K.refresh();
           }, 'btn-primary', {}, 'save'))), null, 'key-round'));
 
+      // ------------------------------------------------------------------ 3. Active Directory (LDAPS)
+      el.append(K.card('Active Directory (LDAPS)', K.adForm(ad, a.ad_secret_set, { test: true, onSaved: () => { K.toast('Configuration Active Directory enregistrée.', 'ok'); K.refresh(); } }), null, 'building-2'));
+
+      // ------------------------------------------------------------------ 4. comptes locaux
       const grid = h('div', { class: 'grid' });
       el.append(grid);
-      grid.append(K.card('Compte local de secours', h('div', { class: 'form' },
-        (a.local_admins || []).map((x) => K.rel('shield-check', h('b', {}, x.username), 'créé le ' + K.date(x.created) + ' · dernière connexion ' + (x.last_login ? K.date(x.last_login) : 'jamais'))),
-        K.note(h('span', {}, 'Mot de passe + TOTP. En cas de perte : ', h('code', {}, 'sudo kstore-ctl reset-admin'), ' sur la console, puis nouvel enrôlement.'))), null, 'shield-check'));
+      grid.append(K.card('Comptes locaux', h('div', { class: 'form' },
+        K.table([
+          { label: 'Identifiant', render: (x) => h('span', { class: 'inline' }, K.icon('shield-check', 'ico-sm'), h('b', {}, x.username)) },
+          { label: 'Rôle', render: () => 'Administrateur' },
+          { label: 'TOTP', render: (x) => x.totp ? K.pill('oui', 'ok', false) : K.pill('non', 'warn', false) },
+          { label: 'Dernière connexion', render: (x) => x.last_login ? K.date(x.last_login) : 'jamais' }], a.local_admins || [], { compact: true }),
+        K.note(h('span', {}, 'Compte de secours, toujours actif. Mot de passe et double authentification : menu utilisateur → ', h('a', { href: '#/account' }, 'Mon compte'),
+          '. En cas de perte : console (compte kstore-ops), puis ', h('code', {}, 'sudo kstore-ctl reset-admin'), '.'))), null, 'shield-check'));
 
       const newToken = () => {
         const name = K.input({}), role = K.select([['reader', 'lecture'], ['operator', 'opérateur'], ['admin', 'administrateur'], ['vsphere', 'vSphere (stockage)']], 'reader');
@@ -374,21 +445,6 @@
         K.btn('Nouveau jeton', newToken, 'btn-primary', {}, 'plus'), true),
       null, 'fingerprint'));   // création par le bouton du haut (2026-12-20)
 
-      // intégration vCenter (désactivée par défaut) : origines HTTPS des vCenter autorisées à afficher l'interface
-      // dans un cadre (frame-ancestors des pages de l'interface seulement, jamais de l'API) ; recopiées au pair en HA
-      if (integ) {
-        const orig = h('textarea', { class: 'input mono', rows: 3, spellcheck: 'false', 'aria-label': 'origines vCenter', placeholder: 'https://vc.exemple.lan' });
-        orig.value = (integ.origines || []).join('\n');
-        grid.append(K.card('Intégration vCenter', K.form(
-          h('div', { class: 'inline' }, integ.actif ? K.pill('activée', 'warn', 'puzzle') : K.pill('désactivée', 'off', 'puzzle')),
-          K.field('Origines autorisées (une par ligne)', orig, 'https://hôte[:port] des vCenter enregistrés, sans chemin ; vide = désactivée'),
-          K.note('Ces vCenter peuvent afficher les pages de l\'interface kstore dans un cadre du vSphere Client. L\'API n\'est jamais concernée ; les autres sites restent refusés. En haute disponibilité, le réglage est recopié sur le pair.'),
-          h('div', { class: 'btn-row' }, K.btn('Enregistrer', async () => {
-            await K.put('/api/v1/vsphere/integration', { origines: orig.value.split('\n').map((x) => x.trim()).filter(Boolean) });
-            K.toast('Intégration vCenter enregistrée.', 'ok'); K.refresh();
-          }, 'btn-primary', {}, 'save'))), null, 'puzzle'));
-      }
-
       // accès SSH de maintenance : compte console kstore-ops (verrouillé et sans clé sur une OVA, une ISO générique
       // ou une image Pi), ouvert ici pour un diagnostic root puis refermé
       if (ssh) {
@@ -398,7 +454,7 @@
         const ouvert = ssh.keys.length > 0;
         const envoyer = (enabled) => K.confirmDanger(enabled ? 'Ouvrir l\'accès SSH de maintenance' : 'Fermer l\'accès SSH de maintenance',
           enabled ? 'Le compte ' + ssh.user + ' (sudo) sera joignable en SSH avec ces clés. À refermer après le diagnostic.'
-            : 'Les clés de ' + ssh.user + ' sont retirées et son mot de passe verrouillé.', host, async (c, totp) => {
+            : 'Les clés de ' + ssh.user + ' sont retirées et son sudo revient à « kstore-ctl reset-admin ». Son mot de passe de console de secours est gardé.', host, async (c, totp) => {
             await K.put('/api/access/ssh', { enabled, keys: keys.value.split('\n').map((x) => x.trim()).filter(Boolean),
               password: pw.value || undefined, confirm: c, totp });
             K.toast(enabled ? 'Accès SSH de maintenance ouvert.' : 'Accès SSH de maintenance fermé.', enabled ? 'warn' : 'ok'); K.refresh();
@@ -406,14 +462,30 @@
         el.append(K.card('Accès SSH de maintenance', K.form(
           h('div', { class: 'inline' }, ouvert ? K.pill('ouvert', 'warn', 'lock-keyhole') : K.pill('fermé', 'ok', 'lock'),
             K.pill('mot de passe sudo ' + (ssh.password ? 'défini' : 'verrouillé'), ssh.password ? 'warn' : 'off', 'key-round'),
-            K.pill('service SSH ' + (ssh.ssh_active ? 'actif' : 'arrêté'), ssh.ssh_active ? 'ok' : 'off', 'server-cog')),
+            K.pill('service SSH ' + (ssh.ssh_active ? 'actif' : 'arrêté'), ssh.ssh_active ? 'ok' : 'off', 'server-cog'),
+            ssh.sudo ? (ssh.sudo === 'complet' ? K.pill('sudo complet', 'warn', 'shield-alert') : K.pill('sudo limité au secours (kstore-ctl)', 'ok', 'shield-check')) : null),
           ssh.keys.length ? K.table([{ label: 'Type', key: 'type' }, { label: 'Empreinte', render: (x) => h('code', { class: 'mono' }, x.fingerprint) }, { label: 'Commentaire', key: 'comment' }], ssh.keys, { compact: true }) : null,
-          K.field('Clés publiques (une par ligne)', keys, ouvert ? 'remplacent les clés actuelles' : 'compte ' + ssh.user + ', membre de sudo'),
+          K.field('Clés publiques (une par ligne)', keys, ouvert ? 'remplacent les clés actuelles' : 'compte ' + ssh.user + ' : sudo complet tant que l\'accès est ouvert'),
           K.field('Mot de passe sudo (facultatif)', pw, '12 caractères minimum ; vide = inchangé'),
-          K.note('Diagnostic root uniquement : l\'administration normale passe par cette interface. Confirmation par le nom de la machine et le code TOTP.'),
+          K.note('Diagnostic root uniquement : l\'administration normale passe par cette interface. Accès fermé, ' + ssh.user + ' n\'a droit qu\'à « sudo kstore-ctl reset-admin » et « enroll-code » (secours en console). Confirmation par le nom de la machine et la ré-authentification.'),
           h('div', { class: 'btn-row' }, ouvert ? K.btn('Fermer l\'accès', () => envoyer(false), 'btn-danger', {}, 'lock') : null,
             K.btn(ouvert ? 'Remplacer les clés' : 'Ouvrir l\'accès', () => envoyer(true), 'btn-primary', {}, 'terminal'))), null, 'terminal'));
       }
+      // intégration vCenter (désactivée par défaut) : origines HTTPS des vCenter autorisées à afficher l'interface
+      // dans un cadre (frame-ancestors des pages de l'interface seulement, jamais de l'API) ; recopiées au pair en HA
+      if (integ) {
+        const orig = h('textarea', { class: 'input mono', rows: 3, spellcheck: 'false', 'aria-label': 'origines vCenter', placeholder: 'https://vc.exemple.lan' });
+        orig.value = (integ.origines || []).join('\n');
+        el.append(K.card('Intégration vCenter', K.form(
+          h('div', { class: 'inline' }, integ.actif ? K.pill('activée', 'warn', 'puzzle') : K.pill('désactivée', 'off', 'puzzle')),
+          K.field('Origines autorisées (une par ligne)', orig, 'https://hôte[:port] des vCenter enregistrés, sans chemin ; vide = désactivée'),
+          K.note('Ces vCenter peuvent afficher les pages de l\'interface kstore dans un cadre du vSphere Client. L\'API n\'est jamais concernée ; les autres sites restent refusés. En haute disponibilité, le réglage est recopié sur le pair.'),
+          h('div', { class: 'btn-row' }, K.btn('Enregistrer', async () => {
+            await K.put('/api/v1/vsphere/integration', { origines: orig.value.split('\n').map((x) => x.trim()).filter(Boolean) });
+            K.toast('Intégration vCenter enregistrée.', 'ok'); K.refresh();
+          }, 'btn-primary', {}, 'save'))), null, 'puzzle'));
+      }
+
     }
   };
 

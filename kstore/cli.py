@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -40,6 +41,8 @@ SOCK = '/run/kstore/agent.sock'
 VAR = '/var/lib/kstore'
 DB = f'{VAR}/kstore.db'
 ENROLL = f'{VAR}/secrets/enroll-code'
+TLS_CERT = '/etc/kstore/tls/cert.pem'
+ISSUE = '/etc/issue.d/kstore.issue'
 
 
 def call(op: str, args: dict | None = None, actor: str = 'kstore-ctl', timeout: int = 3600):
@@ -116,11 +119,15 @@ def _comptes() -> list[str]:
         c.close()
 
 
-def issue_texte(ips: list[str], code: str | None, pending: str | None = None, comptes: list[str] | None = None) -> str:
+def issue_texte(ips: list[str], code: str | None, pending: str | None = None, comptes: list[str] | None = None,
+                empreinte: str | None = None) -> str:
     """Bannière de la console (/etc/issue.d/kstore.issue), en français et en anglais (règle commune des appliances,
-    1.7.4) : adresse https, compte admin, code d'enrôlement, procédure de secours (compte console kstore-ops)."""
+    1.7.4) : adresse https, empreinte SHA-256 du certificat (1.7.5), compte admin, code d'enrôlement, procédure de
+    secours (compte console kstore-ops)."""
     adr = [f'    https://{ip}/' for ip in ips if ':' not in ip] or ['    (aucune adresse IPv4 / no IPv4 address)']
     lines = ['', 'kstore — interface d\'administration / administration interface :'] + adr
+    if empreinte:
+        lines += [f'Empreinte du certificat / certificate fingerprint : {empreinte}']
     if comptes:
         lines += ['', f'Compte administrateur / Administrator account : {", ".join(comptes)}']
     if pending:
@@ -137,11 +144,36 @@ def issue_texte(ips: list[str], code: str | None, pending: str | None = None, co
     return '\n'.join(lines) + '\n'
 
 
+def empreinte_cert(chemin: str | None = None) -> str | None:
+    """SHA-256 du certificat du serveur (premier certificat du fichier PEM), en hexadécimal majuscule séparé par
+    « : » (format du navigateur et de vCenter) ; None sans certificat lisible."""
+    try:
+        with open(chemin or TLS_CERT, encoding='ascii') as f:
+            pem = f.read()
+        debut, fin = pem.index(ssl.PEM_HEADER), pem.index(ssl.PEM_FOOTER) + len(ssl.PEM_FOOTER)
+        der = ssl.PEM_cert_to_DER_cert(pem[debut:fin])
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return hashlib.sha256(der).digest().hex(':').upper()
+
+
 def _issue(code: str | None, pending: str | None = None):
     ips = subprocess.run(['hostname', '-I'], capture_output=True, text=True).stdout.split()
-    os.makedirs('/etc/issue.d', exist_ok=True)
-    with open('/etc/issue.d/kstore.issue', 'w') as f:
-        f.write(issue_texte(ips, code, pending, [] if (code or pending) else _comptes()))
+    os.makedirs(os.path.dirname(ISSUE), exist_ok=True)
+    with open(ISSUE, 'w', encoding='utf-8') as f:
+        f.write(issue_texte(ips, code, pending, [] if (code or pending) else _comptes(), empreinte_cert()))
+    try:                                           # agetty relit /etc/issue.d sur les consoles déjà affichées
+        subprocess.run(['agetty', '--reload'], check=False, capture_output=True)
+    except OSError:
+        pass
+
+
+def banniere() -> str | None:
+    """Bannière réécrite selon l'état courant : code d'enrôlement tant qu'aucun compte admin n'existe (créé au besoin),
+    compte en attente d'enrôlement, sinon comptes existants. Rend le code affiché, ou None."""
+    code = enroll_code()
+    _issue(code, _pending_admin())
+    return code
 
 
 def _call_cfg(op, args=None, timeout=3600):
@@ -263,6 +295,10 @@ def seal(poweroff: bool):
         if p.pw_uid >= 1000 and p.pw_dir.startswith('/home/'):
             subprocess.run(['usermod', '-L', p.pw_name], check=False)
             print('mot de passe verrouillé :', p.pw_name)
+    # sudo de kstore-ops limité à /usr/sbin/kstore-ctl (/etc/sudoers.d/kstore-ops, socle des appliances § 3.2) : la
+    # machine de construction l'avait dans le groupe sudo (outillage du lab) ; chaque copie de l'OVA ne l'a plus
+    if subprocess.run(['gpasswd', '-d', 'kstore-ops', 'sudo'], check=False, capture_output=True).returncode == 0:
+        print('retiré du groupe sudo : kstore-ops (sudo limité à kstore-ctl)')
     open('/etc/machine-id', 'w').close()           # vide : systemd en génère un nouveau au démarrage
     if shutil.which('cloud-init'):                # absent d'une installation Debian (preseed)
         subprocess.run(['cloud-init', 'clean', '--logs', '--seed'], check=False)

@@ -1,4 +1,5 @@
-"""Accès SSH de maintenance (1.5.1) : clé publique validée, compte kstore-ops ouvert puis refermé."""
+"""Accès SSH de maintenance (1.5.1) : clé publique validée, compte kstore-ops ouvert puis refermé ; groupe sudo le
+temps de l'accès (1.7.5 : hors maintenance, sudo limité à kstore-ctl)."""
 import pwd as _pwd
 import subprocess
 
@@ -29,6 +30,8 @@ def faux(monkeypatch, tmp_path):
     monkeypatch.setattr(system, 'systemctl', lambda *a, **k: None)
     monkeypatch.setattr(system, 'unit_props', lambda u: {'ActiveState': 'active'})
     monkeypatch.setattr(system, 'write_atomic', lambda path, data, mode=0o644, owner=None: open(path, 'w').write(data))
+    monkeypatch.setattr(system, '_sudo_complet', lambda: any(a[0] == ['usermod', '-aG', 'sudo', 'kstore-ops']
+                                                             for a in appels))
     return home, appels
 
 
@@ -38,15 +41,25 @@ def test_ouvrir_puis_fermer(faux):
     assert (home / '.ssh' / 'authorized_keys').read_text() == CLE + '\n'
     assert r['keys'][0]['fingerprint'].startswith('SHA256:') and r['password'] and r['ssh_active']
     assert (['chpasswd'], 'kstore-ops:un-mot-de-passe-long\n') in appels
+    assert (['usermod', '-aG', 'sudo', 'kstore-ops'], None) in appels and r['sudo'] == 'complet'
     system.ssh_access_set([], None, False)
     assert not (home / '.ssh' / 'authorized_keys').exists()
-    assert (['usermod', '-L', 'kstore-ops'], None) in appels
+    assert (['usermod', '-L', 'kstore-ops'], None) not in appels      # mot de passe console de secours gardé (1.7.5)
+    assert (['gpasswd', '-d', 'kstore-ops', 'sudo'], None) in appels
+
+
+def test_fermer_sans_ouverture_retire_le_groupe_sudo(faux):
+    home, appels = faux
+    r = system.ssh_access_set([], None, False)
+    assert [a[0] for a in appels if a[0][0] in ('usermod', 'gpasswd')] == [['gpasswd', '-d', 'kstore-ops', 'sudo']]
+    assert r['sudo'] == 'kstore-ctl'
 
 
 @pytest.mark.parametrize('cle', ['ssh-ed25519 AAAA', 'ssh-dss ' + 'A' * 80, CLE + '\ncommand="x"', ''])
 def test_cle_refusee(faux, cle):
     with pytest.raises(PlanError):
         system.ssh_access_set([cle], None, True)
+    assert not any(a[0][:2] == ['usermod', '-aG'] for a in faux[1])     # clé refusée : pas de sudo complet
 
 
 def test_mot_de_passe_court(faux):

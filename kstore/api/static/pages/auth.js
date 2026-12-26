@@ -21,7 +21,7 @@
   K.pages.login = {
     title: 'Connexion',
     async render(el, q) {
-      if (!K.setup) K.setup = await K.get('/api/setup/status');
+      if (!K.setup || K.setup.ad === undefined) K.setup = await K.get('/api/v1/setup/status');
       const nxt = q.get('next') || 'dashboard';
       const user = K.input({ autocomplete: 'username', value: 'kstore-admin' });
       const pw = K.input({ type: 'password', autocomplete: 'current-password' });
@@ -34,9 +34,14 @@
           K.me = await K.get('/api/me');
           K.loadUpdates();
           location.hash = '#/' + nxt.replace(/^\/+/, '');
-        } catch (er) { K.err(er); } finally { go.disabled = false; }
+        } catch (er) {
+          if (er.key === 'auth.totp_requis') { totp.focus(); }
+          K.err(er);
+        } finally { go.disabled = false; }
       } },
-      K.field('Identifiant', user), K.field('Mot de passe', pw), K.field('Code TOTP', totp, 'Les 6 chiffres affichés par l\'application d\'authentification ; vide si la double authentification n\'est pas activée.'), go);
+      K.field(K.setup.ad ? 'Identifiant (compte local ou Active Directory)' : 'Identifiant', user), K.field('Mot de passe', pw),
+      K.field('Code TOTP', totp, 'Les 6 chiffres affichés par l\'application d\'authentification ; vide si la double authentification n\'est pas activée.'), go,
+      h('div', { class: 'login-foot' }, h('a', { href: '#/about' }, K.icon('info', 'ico-sm'), 'À propos de kstore')));
       const erreur = q.get('erreur');
       el.append(h('div', { class: 'auth-wrap' }, brandSide(), h('div', { class: 'auth-main' }, h('div', { class: 'auth-card login-card' },
         K.langSelect ? h('div', { class: 'login-lang' }, K.langSelect(), K.themeSelect()) : null,
@@ -44,170 +49,194 @@
         h('p', { class: 'lead' }, 'Administration de ', h('b', { class: 'txt' }, K.setup.hostname || 'kstore'), '.'),
         erreur ? K.note('Échec de la connexion' + (q.get('detail') ? ' : ' + q.get('detail') : ' (' + erreur + ')'), 'danger') : null,
         K.setup.oidc ? [h('a', { class: 'btn btn-primary btn-big btn-block', href: '/auth/login?next=' + encodeURIComponent('/#/' + nxt) }, K.icon('key-round'), 'Se connecter avec Keycloak'),
-          h('div', { class: 'or' }, 'ou compte local de secours')] : K.note('Keycloak n\'est pas configuré : connexion par le compte local de secours.'),
+          h('div', { class: 'or' }, K.setup.ad ? 'ou compte Active Directory / compte local' : 'ou compte local de secours')]
+          : K.note(K.setup.ad ? 'Connexion par un compte Active Directory ou par le compte local de secours.' : 'Keycloak n\'est pas configuré : connexion par le compte local de secours.'),
         form))));
     }
   };
 
-  /* ------------------------------------------------------------------ premier démarrage */
+  /* ------------------------------------------------------------------ premier démarrage
+     Assistant commun des applis (docs/socle-administration-applis.md § 2.3 du workspace, 1.7.5) : Code d'enrôlement →
+     Compte administrateur → Double authentification → Machine → Accès centralisé → Terminé. Une étape sans objet est
+     retirée de la frise (code : compte préparé par le fichier ou l'OVF ; double authentification : case décochée). */
+  const ETAPES = { code: ['Code d\'enrôlement', 'key-round'], account: ['Compte administrateur', 'user'], totp: ['Double authentification', 'shield-check'],
+    machine: ['Machine', 'server'], access: ['Accès centralisé', 'building-2'], done: ['Terminé', 'rocket'] };
+
   K.pages.setup = {
     title: 'Premier démarrage',
     async render(el) {
-      K.setup = await K.get('/api/setup/status');
-      let etape = K.setup.needs_enrollment ? 0 : (K.me ? 2 : -1);
-      if (etape === -1) { location.hash = '#/login'; return; }
-      const titres = [['Code d\'enrôlement', 'key-round'], ['Compte de secours', 'shield-check'], ['Machine', 'server'], ['Keycloak', 'building-2'], ['Terminé', 'rocket']];
-      let session = null;
+      const st = K.setup = await K.get('/api/v1/setup/status');
+      let etapes = (st.steps || Object.keys(ETAPES)).slice();
+      let cur;
+      if (st.needs_enrollment) cur = etapes[0];
+      else if (K.me) { etapes = ['machine', 'access', 'done']; cur = 'machine'; }
+      else { location.hash = '#/login'; return; }
+      let session = null, qr = null, avecTotp = true;
       const steps = h('ol', { class: 'wiz-steps' });
       const main = h('div', { class: 'wiz-main' });
       el.append(h('div', { class: 'setup-wrap' },
         h('div', { class: 'setup-brand' }, h('img', { src: LOGO(), alt: '' }), h('span', { class: 'word' }, h('b', {}, 'k'), 'store'),
-          h('span', { class: 'host-chip' }, K.icon('server', 'ico-sm'), K.setup.hostname || '')),
-        h('section', { class: 'card setup-card' }, h('div', { class: 'card-head' }, K.icon('wand-sparkles'), h('h2', { class: 'card-title' }, 'Assistant de premier démarrage'),
+          h('span', { class: 'host-chip' }, K.icon('server', 'ico-sm'), st.hostname || '')),
+        h('section', { class: 'card setup-card' }, h('div', { class: 'card-head' }, K.icon('wand-sparkles'), h('h2', { class: 'card-title' }, 'Premier démarrage'),
           K.langSelect ? h('div', { class: 'login-lang-head' }, K.langSelect(), K.themeSelect()) : null),
           h('div', { class: 'wiz' }, steps, main))));
 
+      const aller = (e) => { cur = e; ECRANS[e](); };
+      const apres = (e) => etapes[etapes.indexOf(e) + 1];
       function cadre(titre, lead, body) {
-        K.add(K.clear(steps), titres.map(([t], i) => h('li', { class: 'wiz-step' + (i === etape ? ' cur' : i < etape ? ' done' : '') },
-          h('span', { class: 'n' }, i < etape ? K.icon('check') : String(i + 1)), h('span', { class: 't' }, t))));
+        const i0 = etapes.indexOf(cur);
+        K.add(K.clear(steps), etapes.map((k, i) => h('li', { class: 'wiz-step' + (i === i0 ? ' cur' : i < i0 ? ' done' : '') },
+          h('span', { class: 'n' }, i < i0 ? K.icon('check') : String(i + 1)), h('span', { class: 't' }, ETAPES[k][0]))));
         K.add(K.clear(main), h('h3', {}, titre), lead ? h('p', { class: 'wiz-lead' }, lead) : null, body);
-        const f = main.querySelector('input:not([disabled])'); if (f) setTimeout(() => f.focus(), 30);
+        const f = main.querySelector('input:not([disabled]):not([type=checkbox])'); if (f) setTimeout(() => f.focus(), 30);
+      }
+      const suivant = (txt, icon) => h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, icon ? K.icon(icon) : null, txt || 'Continuer', icon ? null : K.icon('chevron-right')));
+      async function compteCree() {
+        K.setup = await K.get('/api/v1/setup/status');
+        K.me = await K.get('/api/me');
+        aller(apres(etapes.includes('totp') ? 'totp' : 'account'));
       }
 
-      function e0() {
-        if (K.setup.pending_admin) return e0fichier();
-        const code = K.input({ autocomplete: 'off', spellcheck: 'false', class: 'input code-input', 'aria-label': 'code d\'enrôlement' });
-        cadre('Code d\'enrôlement', 'Ce code prouve que vous avez accès à la console de la machine.', h('form', { class: 'form', onsubmit: async (e) => {
-          e.preventDefault();
-          try { session = await K.api('POST', '/api/setup/start', { code: code.value.trim() }, { noAuthRedirect: true }); etape = 1; e1(); } catch (er) { K.err(er); }
-        } }, K.note(h('span', {}, 'Le code est affiché sur la console de la machine (et dans /etc/issue). En console : ', h('code', {}, 'sudo kstore-ctl enroll-code'), '.')),
-        K.field('Code d\'enrôlement', code, 'Format XXXX-XXXX-XXXX-XXXX'),
-        h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Continuer', K.icon('chevron-right')))));
-      }
-
-      function e0fichier() {
-        // compte admin défini par le fichier de configuration (1.7.0) : identifiant + mot de passe du fichier
-        const user = K.input({ value: K.setup.pending_admin, autocomplete: 'username' });
-        const pw = K.input({ type: 'password', autocomplete: 'current-password' });
-        cadre('Compte défini par le fichier de configuration', 'Le fichier de configuration a créé le compte admin de secours : saisir son identifiant et son mot de passe, puis enrôler le code TOTP.', h('form', { class: 'form', onsubmit: async (e) => {
-          e.preventDefault();
-          try { session = await K.api('POST', '/api/setup/start', { username: user.value.trim(), password: pw.value }, { noAuthRedirect: true }); etape = 1; e1(); } catch (er) { K.err(er); }
-        } }, K.row(K.field('Identifiant', user), K.field('Mot de passe', pw, 'celui choisi à l\'installation ou dans le fichier')),
-        h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Continuer', K.icon('chevron-right')))));
-      }
-
-      // écran commun des appliances (1.7.4) : QR code (SVG du serveur), secret en texte dessous, URI en dernier
-      function blocQr(qr, session) {
-        return h('div', { class: 'qr-bloc' }, h('div', { class: 'label-upper' }, 'Scanner le QR code'), qr,
-          K.field('Secret TOTP', h('code', { class: 'mono qr-secret' }, session.totp_secret.replace(/(.{4})(?=.)/g, '$1 ')), 'À saisir dans l\'application si le QR code ne peut pas être scanné.'),
-          K.advanced('URI otpauth', h('code', { class: 'mono' }, session.otpauth_uri)));
-      }
-
-      function e1() {
-        if (session.pending) return e1fichier();
-        const qr = h('div', { class: 'qr' });
-        if (session.qr_svg) {
-          const doc = new DOMParser().parseFromString(session.qr_svg, 'image/svg+xml');
-          const svg = doc.documentElement;
-          if (svg && svg.nodeName.toLowerCase() === 'svg') {
-            svg.querySelectorAll('script, foreignObject').forEach((n) => n.remove());
-            qr.append(document.importNode(svg, true));
+      const ECRANS = {
+        // 1. code d'enrôlement (mot de passe vide dans l'OVF ou installation sans compte)
+        code() {
+          const code = K.input({ autocomplete: 'off', spellcheck: 'false', class: 'input code-input', 'aria-label': 'code d\'enrôlement' });
+          cadre('Code d\'enrôlement', 'Ce code prouve que vous avez accès à la console de la machine.', h('form', { class: 'form', onsubmit: async (e) => {
+            e.preventDefault();
+            try { session = (await K.api('POST', '/api/v1/setup/start', { code: code.value.trim() }, { noAuthRedirect: true })).session; aller('account'); } catch (er) { K.err(er); }
+          } }, K.note(h('span', {}, 'Le code est affiché sur la console de la VM (et dans /etc/issue). En console : ', h('code', {}, 'sudo kstore-ctl enroll-code'), '.')),
+          K.field('Code d\'enrôlement', code, 'Format XXXX-XXXX-XXXX-XXXX'), suivant()));
+        },
+        // 2. compte administrateur
+        account() {
+          if (st.pending_admin) {
+            // compte préparé par le fichier de configuration ou l'OVF (double authentification demandée)
+            const user = K.input({ value: st.pending_admin, autocomplete: 'username' });
+            const pw = K.input({ type: 'password', autocomplete: 'current-password' });
+            cadre('Compte administrateur', 'Le compte a été préparé au déploiement (fichier de configuration ou propriétés de l\'OVA) : saisir son identifiant et son mot de passe, puis activer la double authentification.', h('form', { class: 'form', onsubmit: async (e) => {
+              e.preventDefault();
+              try { qr = await K.api('POST', '/api/v1/setup/account', { username: user.value.trim(), password: pw.value }, { noAuthRedirect: true }); session = qr.session; aller('totp'); } catch (er) { K.err(er); }
+            } }, K.row(K.field('Identifiant', user), K.field('Mot de passe', pw, 'celui donné au déploiement')), suivant()));
+            return;
           }
-        }
-        const user = K.input({ value: 'kstore-admin', autocomplete: 'username' });
-        const pw = K.input({ type: 'password', autocomplete: 'new-password' });
-        const pw2 = K.input({ type: 'password', autocomplete: 'new-password' });
-        const totp = K.input({ inputmode: 'numeric', maxlength: 6, autocomplete: 'one-time-code', class: 'input mono' });
-        // double authentification facultative (1.7.4) : cochée d'office ici (le QR code est sous les yeux) ;
-        // décochée, le compte se connecte par mot de passe et la ré-authentification demande ce mot de passe
-        const avec = K.check('Activer la double authentification (TOTP)', true, {}, 'Recommandé : code à 6 chiffres de l\'application d\'authentification à chaque connexion.');
-        const blocTotp = h('div', { class: 'form' }, blocQr(qr, session),
-          K.row(K.field('Code TOTP affiché par l\'application', totp), h('div')));
-        avec.input.addEventListener('change', () => { blocTotp.style.display = avec.input.checked ? '' : 'none'; });
-        cadre('Compte local de secours', 'Toujours disponible, même sans Keycloak.', h('form', { class: 'form', onsubmit: async (e) => {
-          e.preventDefault();
-          if (pw.value !== pw2.value) { K.toast('Les mots de passe diffèrent.', 'error'); return; }
-          try {
-            await K.api('POST', '/api/setup/finish', { setup_token: session.setup_token, username: user.value.trim(), password: pw.value, totp: totp.value.trim(), totp_enabled: avec.input.checked }, { noAuthRedirect: true });
-            K.setup = await K.get('/api/setup/status');
-            K.me = await K.get('/api/me');
-            etape = 2; e2();
-          } catch (er) { K.err(er); }
-        } },
-        h('div', { class: 'label-upper' }, 'Compte'),
-        K.row(K.field('Identifiant', user), h('div')),
-        K.row(K.field('Mot de passe', pw, '12 caractères minimum'), K.field('Confirmation', pw2)),
-        h('div', { class: 'label-upper' }, 'Double authentification'),
-        avec.el, blocTotp,
-        h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, K.icon('shield-check'), 'Créer le compte'))));
+          const user = K.input({ value: st.admin_user || 'kstore-admin', autocomplete: 'username' });
+          const pw = K.input({ type: 'password', autocomplete: 'new-password' });
+          const pw2 = K.input({ type: 'password', autocomplete: 'new-password' });
+          // double authentification facultative : cochée d'office (le QR code est montré à l'étape suivante)
+          const avec = K.check('Activer la double authentification (TOTP)', avecTotp && st.totp_default !== false, {}, 'Recommandé : code à 6 chiffres de l\'application d\'authentification à chaque connexion.');
+          const majFrise = () => {
+            avecTotp = avec.input.checked;
+            const sans = etapes.filter((x) => x !== 'totp');
+            etapes = avecTotp ? sans.slice(0, sans.indexOf('account') + 1).concat(['totp'], sans.slice(sans.indexOf('account') + 1)) : sans;
+            cadreSteps();
+          };
+          avec.input.addEventListener('change', majFrise);
+          cadre('Compte administrateur', 'Compte local de l\'interface, toujours disponible, même sans Keycloak ni annuaire. Le compte console kstore-ops prend le même mot de passe.', h('form', { class: 'form', onsubmit: async (e) => {
+            e.preventDefault();
+            if (pw.value !== pw2.value) { K.toast('Les deux mots de passe diffèrent.', 'error'); return; }
+            try {
+              const r = await K.api('POST', '/api/v1/setup/account', { session, username: user.value.trim(), password: pw.value, password2: pw2.value, totp: avec.input.checked }, { noAuthRedirect: true });
+              if (r.created) { await compteCree(); return; }
+              qr = r; aller('totp');
+            } catch (er) { K.err(er); }
+          } },
+          K.row(K.field('Identifiant', user, '3 à 32 caractères : minuscule en tête, puis minuscules, chiffres, « _ » ou « - »'), h('div')),
+          K.row(K.field('Mot de passe', pw, '12 caractères minimum'), K.field('Confirmation', pw2)),
+          avec.el, suivant()));
+          majFrise();
+        },
+        // 3. double authentification : QR code du serveur, clé secrète, lien otpauth replié, code à 6 chiffres
+        totp() {
+          const code = K.input({ inputmode: 'numeric', maxlength: 6, autocomplete: 'one-time-code', class: 'input mono' });
+          cadre('Double authentification', 'Scanner le QR code avec l\'application d\'authentification (Google Authenticator, FreeOTP, Microsoft Authenticator…), puis saisir le code affiché.', h('form', { class: 'form', onsubmit: async (e) => {
+            e.preventDefault();
+            try { await K.api('POST', '/api/v1/setup/totp', { session, code: code.value.trim() }, { noAuthRedirect: true }); await compteCree(); } catch (er) { K.err(er); }
+          } }, K.field('Compte', h('code', {}, qr.username)), K.blocQr(qr.qr_svg, qr.totp_secret, qr.otpauth),
+          K.row(K.field('Code à 6 chiffres affiché par l\'application', code), h('div')), suivant('Activer', 'shield-check')));
+        },
+        // 4. machine : nom d'hôte, fuseau, NTP (préremplis, OVF compris)
+        async machine() {
+          let host = {};
+          try { host = await K.get('/api/host'); } catch (er) { K.err(er); }
+          const hn = K.input({ value: host.hostname || '' });
+          const tz = K.input({ value: host.timezone || 'Europe/Paris' });
+          const ntp = K.input({ value: (host.ntp_servers || []).join(', ') });
+          cadre('Machine', 'Le nom d\'hôte devient le nom NetBIOS en cas de jonction à un domaine : à fixer maintenant.', h('div', { class: 'form' },
+            K.row(K.field('Nom d\'hôte', hn, 'minuscules, 15 caractères maximum (limite NetBIOS)'), K.field('Fuseau horaire', tz)),
+            K.advanced('Serveurs NTP', K.field('Serveurs NTP', ntp, 'séparés par des virgules ; vide = valeurs par défaut de chrony')),
+            h('div', { class: 'btn-row' },
+              K.btn('Enregistrer', async () => {
+                const b = { timezone: tz.value.trim(), ntp: K.lines(ntp.value) };
+                if (hn.value.trim() && hn.value.trim() !== host.hostname) b.hostname = hn.value.trim();
+                await K.put('/api/v1/setup/machine', b); K.setup.hostname = b.hostname || K.setup.hostname; aller('access');
+              }, 'btn-primary', {}, 'save'),
+              K.btn('Garder ces valeurs', () => aller('access'), 'btn-ghost'))));
+        },
+        // 5. accès centralisé : Keycloak (OIDC) et Active Directory (LDAPS), facultatifs
+        async access() {
+          let a = {};
+          try { a = await K.get('/api/access'); } catch (_) { /* valeurs par défaut */ }
+          const o = a.oidc || {}, r = o.roles || {};
+          const kc = K.check('Activer Keycloak (OIDC)', false);
+          const iss = K.input({ value: o.issuer || 'https://sso.exemple.lan/realms/exemple' });
+          const cid = K.input({ value: o.client_id || 'kstore' });
+          const sec = K.input({ type: 'password', autocomplete: 'off' });
+          const fc = K.input({ value: (r.admin || ['dl-stockage-fc']).join(', ') }), rw = K.input({ value: (r.operator || ['dl-stockage-rw']).join(', ') }), ro = K.input({ value: (r.reader || ['dl-stockage-ro']).join(', ') });
+          const kcCorps = h('div', { class: 'form' }, K.row(K.field('Issuer', iss), K.field('Client', cid)), K.field('Secret du client', sec),
+            K.advanced('Groupes donnant les rôles', K.row(K.field('Administrateur', fc), K.field('Opérateur', rw), K.field('Lecture', ro))));
+          const adc = K.check('Activer Active Directory (LDAPS)', false);
+          const adf = K.adForm(Object.assign({}, a.ad || {}, { enabled: undefined }), a.ad_secret_set, { noSave: true });
+          const montre = () => { kcCorps.style.display = kc.input.checked ? '' : 'none'; adf.style.display = adc.input.checked ? '' : 'none'; };
+          kc.input.addEventListener('change', montre); adc.input.addEventListener('change', montre); montre();
+          const corps = () => {
+            const b = {};
+            if (kc.input.checked) b.oidc = { enabled: true, issuer: iss.value.trim(), client_id: cid.value.trim(), client_secret: sec.value || undefined,
+              roles: { admin: K.lines(fc.value), operator: K.lines(rw.value), reader: K.lines(ro.value) } };
+            if (adc.input.checked) b.ad = Object.assign(adf.corps(), { enabled: true });
+            return b;
+          };
+          const res = h('div', {});
+          cadre('Accès centralisé (facultatif)', 'Sans Keycloak ni annuaire, seul le compte local permet de se connecter. Modifiable plus tard dans Accès & sécurité.', h('div', { class: 'form' },
+            h('div', { class: 'label-upper' }, 'Keycloak (OIDC)'), kc.el, kcCorps,
+            h('div', { class: 'label-upper' }, 'Active Directory (LDAPS)'), adc.el, adf, res,
+            h('div', { class: 'btn-row' },
+              K.btn('Tester', async () => {
+                const b = corps();
+                if (!b.oidc && !b.ad) { K.toast('Rien à tester : cocher Keycloak ou Active Directory.', 'warn'); return; }
+                await K.put('/api/v1/setup/access', b);
+                K.clear(res);
+                if (b.oidc) { const t = await K.post('/api/access/oidc/test'); res.append(K.note('Keycloak : ' + t.issuer, 'ok')); }
+                if (b.ad) { const t = await K.post('/api/access/ad/test', {}); res.append(K.note(K.t('Active Directory : liaison réussie sur {s} en {ms} ms.', { s: t.server || '?', ms: t.ms }), 'ok')); }
+              }, '', {}, 'search'),
+              K.btn('Enregistrer', async () => {
+                const b = corps();
+                if (b.oidc || b.ad) await K.put('/api/v1/setup/access', b);
+                aller('done');
+              }, 'btn-primary', {}, 'save'),
+              K.btn('Passer', () => aller('done'), 'btn-ghost'))));
+        },
+        // 6. terminé : récapitulatif, secours, liens Ports et Accès & sécurité
+        async done() {
+          let f = {};
+          try { f = await K.post('/api/v1/setup/finish', {}); } catch (er) { K.err(er); }
+          const next = (icon, sec, t, txt, href) => h('a', { class: 'rel', href }, K.tile(icon, sec), h('div', { class: 'r-main' }, h('b', {}, t), h('div', { class: 'r-sub' }, txt)), K.icon('chevron-right', 'ico-sm'));
+          cadre('kstore est prêt', null, h('div', { class: 'form' },
+            K.kv([['Adresse', h('code', {}, location.origin + '/')], ['Compte', h('b', {}, f.user || (K.me && K.me.name) || '')],
+              ['Double authentification', f.totp ? K.pill('oui', 'ok', 'shield-check') : K.pill('non', 'warn', 'shield')],
+              ['Keycloak', f.oidc ? 'activé' : 'désactivé'], ['Active Directory', f.ad ? 'activé' : 'désactivé'],
+              ['Mot de passe oublié', h('span', {}, 'console de la VM, compte kstore-ops, puis ', h('code', {}, 'sudo kstore-ctl reset-admin'))]]),
+            next('shield-check', 'system', 'Accès & sécurité', 'Keycloak, Active Directory, comptes locaux, jetons d\'API.', '#/access'),
+            next('ethernet-port', 'system', 'Ports', 'Flux réseau à ouvrir dans les pare-feu.', '#/ports'),
+            next('hard-drive', 'disks', 'Disques', 'Vérifier les disques et créer un groupe (LVM, RAID ou ZFS).', '#/disks'),
+            h('div', { class: 'btn-row' }, K.btn('Ouvrir l\'administration', () => { K.loadUpdates(); location.hash = '#/dashboard'; }, 'btn-primary', {}, 'layout-dashboard'))));
+        },
+      };
+      function cadreSteps() {
+        const i0 = etapes.indexOf(cur);
+        K.add(K.clear(steps), etapes.map((k, i) => h('li', { class: 'wiz-step' + (i === i0 ? ' cur' : i < i0 ? ' done' : '') },
+          h('span', { class: 'n' }, i < i0 ? K.icon('check') : String(i + 1)), h('span', { class: 't' }, ETAPES[k][0]))));
       }
-
-      function e1fichier() {
-        const qr = h('div', { class: 'qr' });
-        if (session.qr_svg) {
-          const svg = new DOMParser().parseFromString(session.qr_svg, 'image/svg+xml').documentElement;
-          if (svg && svg.nodeName.toLowerCase() === 'svg') { svg.querySelectorAll('script, foreignObject').forEach((n) => n.remove()); qr.append(document.importNode(svg, true)); }
-        }
-        const totp = K.input({ inputmode: 'numeric', maxlength: 6, autocomplete: 'one-time-code', class: 'input mono' });
-        cadre('Double authentification', 'Scanner le QR code avec l\'application TOTP, puis saisir le code affiché.', h('form', { class: 'form', onsubmit: async (e) => {
-          e.preventDefault();
-          try {
-            await K.api('POST', '/api/setup/finish', { setup_token: session.setup_token, totp: totp.value.trim() }, { noAuthRedirect: true });
-            K.setup = await K.get('/api/setup/status');
-            K.me = await K.get('/api/me');
-            etape = 2; e2();
-          } catch (er) { K.err(er); }
-        } },
-        K.field('Compte', h('code', {}, session.username)), blocQr(qr, session),
-        K.row(K.field('Code TOTP affiché par l\'application', totp), h('div')),
-        h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, K.icon('shield-check'), 'Activer le compte'))));
-      }
-
-      async function e2() {
-        let host = {};
-        try { host = await K.get('/api/host'); } catch (er) { K.err(er); }
-        const hn = K.input({ value: host.hostname || '' });
-        const tz = K.input({ value: host.timezone || 'Europe/Paris' });
-        const ntp = K.input({ value: (host.ntp_servers || []).join(', ') });
-        cadre('Identité de la machine', 'Le nom d\'hôte devient le nom NetBIOS en cas de jonction à un domaine : à fixer maintenant.', h('div', { class: 'form' },
-          K.row(K.field('Nom d\'hôte', hn, 'minuscules, 15 caractères maximum (limite NetBIOS)'), K.field('Fuseau horaire', tz)),
-          K.advanced('Serveurs NTP', K.field('Serveurs NTP', ntp, 'séparés par des virgules ; vide = valeurs par défaut de chrony')),
-          h('div', { class: 'btn-row' },
-            K.btn('Enregistrer et continuer', async () => {
-              const b = { timezone: tz.value.trim(), ntp: K.lines(ntp.value) };
-              if (hn.value.trim() && hn.value.trim() !== host.hostname) b.hostname = hn.value.trim();
-              await K.put('/api/host', b); K.setup.hostname = b.hostname || K.setup.hostname; etape = 3; e3();
-            }, 'btn-primary', {}, 'save'),
-            K.btn('Passer', () => { etape = 3; e3(); }, 'btn-ghost'))));
-      }
-
-      function e3() {
-        const iss = K.input({ value: 'https://sso.exemple.lan/realms/exemple' });
-        const cid = K.input({ value: 'kstore' });
-        const sec = K.input({ type: 'password', autocomplete: 'off' });
-        const fc = K.input({ value: 'dl-stockage-fc' }), rw = K.input({ value: 'dl-stockage-rw' }), ro = K.input({ value: 'dl-stockage-ro' });
-        cadre('Connexion Keycloak (facultatif)', 'Sans Keycloak, seul le compte local de secours permet de se connecter. Modifiable plus tard dans Accès & sécurité.', h('div', { class: 'form' },
-          K.row(K.field('Issuer', iss), K.field('Client', cid)), K.field('Secret du client', sec),
-          K.advanced('Groupes donnant les rôles', K.row(K.field('Administrateur', fc), K.field('Opérateur', rw), K.field('Lecture', ro))),
-          h('div', { class: 'btn-row' },
-            K.btn('Activer Keycloak', async () => {
-              await K.put('/api/access/oidc', { enabled: true, issuer: iss.value.trim(), client_id: cid.value.trim(), client_secret: sec.value || undefined,
-                roles: { admin: K.lines(fc.value), operator: K.lines(rw.value), reader: K.lines(ro.value) } });
-              etape = 4; e4();
-            }, 'btn-primary', {}, 'key-round'),
-            K.btn('Passer', () => { etape = 4; e4(); }, 'btn-ghost'))));
-      }
-
-      function e4() {
-        const next = (icon, sec, t, txt, href) => h('a', { class: 'rel', href }, K.tile(icon, sec), h('div', { class: 'r-main' }, h('b', {}, t), h('div', { class: 'r-sub' }, txt)), K.icon('chevron-right', 'ico-sm'));
-        cadre('kstore est prêt', 'Étapes suivantes conseillées :', h('div', { class: 'form' },
-          next('hard-drive', 'disks', 'Disques', 'Vérifier les disques et créer un groupe (LVM, RAID ou ZFS).', '#/disks'),
-          next('database', 'volumes', 'Volumes', 'Créer un volume avec l\'assistant.', '#/volumes'),
-          next('folder-tree', 'shares', 'Partages', 'Publier le volume en NFS ou SMB.', '#/shares'),
-          h('div', { class: 'btn-row' }, K.btn('Ouvrir le tableau de bord', () => { K.loadUpdates(); location.hash = '#/dashboard'; }, 'btn-primary', {}, 'layout-dashboard'))));
-      }
-
-      [e0, e1, e2, e3, e4][Math.max(0, etape)]();
+      aller(cur);
     }
   };
 })();

@@ -57,6 +57,14 @@ def test_langue_par_utilisateur_authentifiee():
     assert c.put('/api/me/lang', json={'lang': 'en'}).status_code == 401
 
 
-def test_a_propos_authentifie():
+def test_a_propos_sans_session():
+    # 1.7.5 : page À propos accessible sans session (socle-administration-applis § 3.3) ; sans session, ni la source
+    # des mises à jour (adresse éventuellement interne) ni la dernière vérification
     c = TestClient(main.app)
-    assert c.get('/api/about').status_code == 401
+    r = c.get('/api/about')
+    assert r.status_code == 200
+    a = r.json()
+    assert a['session'] is False and a['license'] == 'AGPL-3.0-or-later'
+    assert a['repository'] == 'https://github.com/gregoryrochevirt/kstore'
+    assert 'update_source' not in a and 'last_check' not in a
+    assert a['source_archive'].endswith('.tar.gz')

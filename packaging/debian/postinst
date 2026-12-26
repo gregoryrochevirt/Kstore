@@ -17,6 +17,9 @@ if [ "$1" = configure ]; then
   usermod -p '*' kstore-repl >/dev/null 2>&1 || true
   install -d -m 0755 /etc/kstore/repl
   chmod 0440 /etc/sudoers.d/kstore-repl 2>/dev/null || true
+  # compte console kstore-ops : règle sudo limitée à kstore-ctl (1.7.5). Une mise à jour ne retire JAMAIS kstore-ops du
+  # groupe sudo (machines existantes) : seules les installations neuves sans clé SSH et « kstore-ctl seal » le font.
+  chmod 0440 /etc/sudoers.d/kstore-ops 2>/dev/null || true
   install -d -m 0700 -o kstore -g kstore /var/lib/kstore/secrets
   install -d -m 0750 -o kstore -g kstore /var/lib/kstore/updates
   install -d -m 0700 /var/lib/kstore-agent /var/lib/kstore-agent/debs

@@ -184,7 +184,7 @@ def test_licence_de_l_a_propos():
 def test_a_propos_renvoie_le_lien_de_licence(monkeypatch):
     from fastapi.testclient import TestClient
     from kstore.api import auth, updates
-    main.app.dependency_overrides[auth.current] = lambda: auth.User('t', 't', 'reader', 'local')
+    main.app.dependency_overrides[auth.optional] = lambda: auth.User('t', 't', 'reader', 'local')
     monkeypatch.setattr(updates, 'cfg', lambda: {'source': 'github', 'github_repo': 'exemple/kstore', 'gitlab_url': '',
                                                  'project': '', 'http_url': ''})
     monkeypatch.setattr(updates, 'last_check', lambda: {})

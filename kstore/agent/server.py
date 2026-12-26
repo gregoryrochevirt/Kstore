@@ -188,6 +188,8 @@ OPS = {
     'poweroff': (True, lambda a: system.poweroff()),
     'ssh.set': (True, lambda a: system.ssh_access_set(a.get('keys') or [], _str(a, 'password', 128, False),
                                                       bool(a.get('enabled')))),
+    # compte console kstore-ops : même mot de passe que le compte admin créé ou changé dans l'interface (1.7.5)
+    'console.account': (True, lambda a: system.console_account(_str(a, 'password', 128, False))),
     'selfupdate.start': (True, lambda a: system.selfupdate_start(_str(a, 'path', 300), _str(a, 'sha256', 64))),
     'tls.install': (True, lambda a: system.tls_install(_str(a, 'cert', 200_000), _str(a, 'key', 50_000))),
     'tls.selfsigned': (True, lambda a: system.tls_selfsigned(force=bool(a.get('force')))),
