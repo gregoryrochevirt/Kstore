@@ -60,8 +60,8 @@ Haute disponibilité, captures d'un cluster de test (adresses masquées) :
 **Identités et accès**
 - Utilisateurs et groupes locaux, jonction Active Directory (winbind), connexion Keycloak / OpenID Connect facultative
   avec correspondance groupes → rôles (admin / operator / reader).
-- Compte admin local de secours avec TOTP toujours disponible ; jetons d'API ; journal d'audit infalsifiable (chaîné
-  en SHA-256, aussi envoyé à syslog).
+- Compte admin local de secours toujours disponible, double authentification TOTP facultative (QR code) ; jetons
+  d'API ; journal d'audit infalsifiable (chaîné en SHA-256, aussi envoyé à syslog).
 
 **Changements sûrs**
 - Chaque changement suit *état désiré → plan → apply* : le plan s'affiche avant d'être appliqué, les opérations
@@ -145,7 +145,8 @@ configuration facultatif) ; avec un fichier de configuration complet, il ne pose
 1. Démarrer la machine sur l'ISO (réseau DHCP avec accès Internet à `deb.debian.org`, qui fournit les paquets, ZFS
    compris). Le Secure Boot doit être désactivé (module ZFS non signé).
 2. À la fin, la machine redémarre ; la console affiche `https://<ip>/` et un **code d'enrôlement**.
-3. Ouvrir cette adresse, saisir le code, scanner le QR TOTP et créer le compte admin local.
+3. Ouvrir cette adresse, saisir le code et créer le compte admin local ; la double authentification (TOTP) est
+   proposée avec un QR code et le secret écrit dessous.
 
 SSH est fermé par défaut (clé seulement, compte console verrouillé) ; un accès SSH de maintenance s'ouvre
 temporairement depuis *Accès & sécurité*.
@@ -153,8 +154,12 @@ temporairement depuis *Accès & sécurité*.
 ### OVA
 
 Importer l'OVA (construite en 4 vCPU / 8 Go de RAM / un disque système de 40 Go, à ajuster), ajouter les disques de données, démarrer :
-chaque copie régénère ses clés SSH d'hôte, son certificat et son identifiant machine, puis affiche un code
-d'enrôlement en console. Sous VMware, poser `disk.EnableUUID = TRUE` (VM éteinte) pour que les disques de données
+chaque copie régénère ses clés SSH d'hôte, son certificat et son identifiant machine. Les propriétés de déploiement
+fixent le nom d'hôte, l'adresse IPv4 / préfixe (vide = DHCP), la passerelle, les DNS, le domaine de recherche, le NTP,
+l'identifiant et le mot de passe administrateur, et « Activer la double authentification (TOTP) » (décochée par
+défaut ; cochée, le QR code s'affiche à la première connexion). Le mot de passe administrateur est aussi celui du
+compte console `kstore-ops`, qui sert au secours (`sudo kstore-ctl reset-admin`). Sans mot de passe, la console
+affiche un code d'enrôlement. Sous VMware, poser `disk.EnableUUID = TRUE` (VM éteinte) pour que les disques de données
 aient des noms `/dev/disk/by-id` stables.
 
 ### Paquet Debian

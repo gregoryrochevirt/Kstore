@@ -478,6 +478,9 @@ details.adv > .adv-body { padding: 4px 2px 16px; display: flex; flex-direction: 
 .jobstatus { color: var(--text); font-size: 14px; display: flex; align-items: center; gap: 8px; }
 .qr { background: #fff; padding: 12px; border-radius: var(--r); display: inline-block; }
 .qr svg { width: 196px; height: 196px; display: block; }
+.qr svg path { fill: #000; }
+.qr-bloc { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; max-width: 420px; }
+.qr-bloc .qr-secret { font-size: 1.05em; letter-spacing: .04em; }
 .confirm-box { border: 1px solid var(--danger-border); border-radius: var(--r-sm); padding: 12px 14px; margin: 12px 0; background: var(--danger-bg); }
 /* plan */
 .plan-unit { border: 1px solid var(--line-soft); border-radius: var(--r-sm); overflow: hidden; }

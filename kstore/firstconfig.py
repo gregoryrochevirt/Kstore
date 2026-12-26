@@ -5,6 +5,9 @@ Sources, dans cet ordre (la première trouvée gagne) :
   2. paramètre noyau kstore.config=<URL https/http> (+ kstore.config_sha256=<empreinte> facultative) ;
   3. propriétés VMware : guestinfo.kstore.config (YAML, ou base64:<…>), guestinfo.kstore.config_url, et l'environnement
      OVF (guestinfo.ovfEnv, propriétés kstore.config / kstore.config_url) — vmware-rpctool (open-vm-tools) ;
+     à défaut, propriétés OVF communes des appliances (1.7.4, docs/socle-appliances-acces-admin.md du workspace) :
+     kstore.hostname, kstore.ip (IPv4/préfixe, vide = DHCP), kstore.gateway, kstore.dns, kstore.domain, kstore.ntp,
+     kstore.admin_user, kstore.admin_password, kstore.admin_totp (double authentification, défaut false) ;
   4. volume d'étiquette KSTORE-CFG (clé USB FAT/ext4, CD ISO 9660) ou CIDATA : fichier kstore-config.yaml / .yml /
      .json à la racine.
 Phrase de passe des secrets chiffrés : fichier kstore-config.pass à côté du fichier (clé USB / CD), propriété
@@ -59,7 +62,102 @@ def _ovf() -> dict:
     xml = _rpc('guestinfo.ovfEnv')
     if not xml:
         return {}
-    return dict(re.findall(r'<Property[^>]*oe:key="(kstore\.[a-z_]+)"[^>]*oe:value="([^"]*)"', xml))
+    return ovf_props(xml)
+
+
+def ovf_props(xml: str) -> dict:
+    """Propriétés kstore.* de l'environnement OVF (valeurs XML décodées : &amp; &lt; &quot;… d'un mot de passe)."""
+    import html
+    return {k: html.unescape(v) for k, v in
+            re.findall(r'<Property[^>]*oe:key="(kstore\.[a-z_]+)"[^>]*oe:value="([^"]*)"', xml)}
+
+
+# ------------------------------------------------------------------ propriétés OVF communes des appliances (1.7.4)
+SOURCE_OVF_SIMPLE = 'propriétés OVF (nom, réseau, compte admin)'
+OVF_SIMPLES = ('hostname', 'ip', 'gateway', 'dns', 'domain', 'ntp', 'admin_user', 'admin_password', 'admin_totp')
+
+
+def ovf_simples(o: dict) -> dict:
+    """Valeurs non vides des propriétés communes (kstore.hostname…), sans le préfixe."""
+    return {k: o[f'kstore.{k}'].strip() for k in OVF_SIMPLES if (o.get(f'kstore.{k}') or '').strip()}
+
+
+def vrai(v: str | None) -> bool:
+    return (v or '').strip().lower() in ('true', '1', 'yes', 'oui', 'on')
+
+
+def _liste(v: str | None) -> list[str]:
+    return [x for x in re.split(r'[\s,;]+', v or '') if x]
+
+
+def doc_ovf(v: dict) -> dict | None:
+    """Document de configuration (système, réseau de management, compte admin avec TOTP) tiré des propriétés communes.
+    Le compte sans double authentification (admin_totp false) n'est pas dans le document : il est créé par
+    admin_ovf(), le format du fichier n'ayant pas ce cas."""
+    d: dict = {'format': cf.FORMAT, 'version': cf.VERSION, 'meta': {'generator': 'kstore (propriétés OVF)'}}
+    sy = {}
+    if v.get('hostname'):
+        sy['hostname'] = v['hostname']
+    if v.get('ntp'):
+        sy['ntp'] = _liste(v['ntp'])
+    if sy:
+        d['system'] = sy
+    if any(v.get(k) for k in ('ip', 'gateway', 'dns', 'domain')):
+        m: dict = {'mode': 'static' if v.get('ip') else 'dhcp'}
+        if v.get('ip'):
+            m['address'] = v['ip']
+        if v.get('gateway'):
+            m['gateway'] = v['gateway']
+        if v.get('dns'):
+            m['dns'] = _liste(v['dns'])
+        if v.get('domain'):
+            m['search'] = _liste(v['domain'])
+        d['network'] = {'management': m}
+    if v.get('admin_password') and vrai(v.get('admin_totp')) and len(v['admin_password']) >= 12:
+        from .api.auth import hash_password
+        d['admin'] = {'username': v.get('admin_user') or 'kstore-admin',
+                      'password_hash': hash_password(v['admin_password'])}
+    return d if len(d) > 3 else None
+
+
+def admin_ovf(v: dict, console: bool = True) -> dict | None:
+    """Compte admin des propriétés OVF. Sans TOTP : créé directement (connexion par mot de passe). Avec TOTP : préparé
+    par le document (doc_ovf), enrôlé à la première connexion avec QR code. Dans les deux cas le compte console
+    kstore-ops prend le même mot de passe (secours : console puis sudo kstore-ctl reset-admin). Résultat au format
+    des sections du compte rendu, ou None sans mot de passe."""
+    pw = v.get('admin_password')
+    if not pw:
+        return None
+    user = v.get('admin_user') or 'kstore-admin'
+    if not re.fullmatch(cf.ADMIN, user):
+        return {'section': 'admin', 'ok': False,
+                'detail': f'identifiant {user} refusé (minuscules, 3 à 32 caractères) : code d\'enrôlement en console'}
+    if len(pw) < 12:
+        return {'section': 'admin', 'ok': False,
+                'detail': 'mot de passe de moins de 12 caractères : compte non créé, code d\'enrôlement en console'}
+    out = []
+    if not vrai(v.get('admin_totp')):
+        from .api import auth, db
+        if db.q('SELECT 1 FROM local_admin LIMIT 1'):
+            out.append('un compte admin existe déjà : inchangé')
+        else:
+            db.x('INSERT INTO local_admin(username, pw_hash, created) VALUES(?,?,?)',
+                 (user, auth.hash_password(pw), int(time.time())))
+            auth.marquer_sans_totp(user, True)
+            db.x("DELETE FROM setting WHERE key='pending-admin'")
+            db.delete_secret('enroll-code')
+            out.append(f'compte {user} créé, sans double authentification (connexion par mot de passe)')
+    else:
+        out.append(f'compte {user} : double authentification à enrôler à la première connexion (QR code)')
+    if console:
+        try:
+            subprocess.run(['id', 'kstore-ops'], check=True, capture_output=True)
+            subprocess.run(['chpasswd'], input=f'kstore-ops:{pw}\n', text=True, check=True, capture_output=True)
+            subprocess.run(['usermod', '-U', 'kstore-ops'], check=False, capture_output=True)
+            out.append('compte console kstore-ops : même mot de passe')
+        except (OSError, subprocess.CalledProcessError):
+            out.append('compte console kstore-ops absent : mot de passe console inchangé')
+    return {'section': 'admin', 'ok': True, 'detail': ' ; '.join(out)}
 
 
 def _decode(v: str) -> str:
@@ -131,6 +229,10 @@ def find() -> tuple[str, str, str | None] | None:
         return _decode(o['kstore.config']), 'propriété OVF kstore.config', o.get('kstore.passphrase') or gp
     if o.get('kstore.config_url'):
         return _url(o['kstore.config_url']), f'URL {o["kstore.config_url"]} (OVF)', o.get('kstore.passphrase') or gp
+    v = ovf_simples(o)
+    if v:
+        # compte sans TOTP seul : document sans section, le compte est créé par admin_ovf()
+        return json.dumps(doc_ovf(v) or {'format': cf.FORMAT, 'version': cf.VERSION}), SOURCE_OVF_SIMPLE, None
     return _media()
 
 
@@ -175,6 +277,14 @@ def run(call) -> dict | None:
     sections = [k for k in cfgfile.TITRES if k == 'secrets' or getattr(cfg, k, None) is not None]
     rapport['sections'] = cfgfile.apply(cfg, sec, sections, call, 'premier démarrage (fichier de configuration)',
                                         firstboot=True, log=lambda m: print(m, flush=True))
+    if source == SOURCE_OVF_SIMPLE:
+        try:
+            r = admin_ovf(ovf_simples(_ovf()))
+        except Exception as e:
+            r = {'section': 'admin', 'ok': False, 'detail': f'compte admin des propriétés OVF : {e}'}
+        if r:
+            rapport['sections'] = [x for x in rapport['sections'] if x['section'] != 'admin'] + [r]
+            print(f'{"✔" if r["ok"] else "✖"} Compte admin local : {r["detail"]}', flush=True)
     rapport['ok'] = all(x['ok'] for x in rapport['sections'])
     db.audit('premier démarrage', 'console', 'config.firstboot', source,
              {'resultats': rapport['sections']}, result='ok' if rapport['ok'] else 'partiel')

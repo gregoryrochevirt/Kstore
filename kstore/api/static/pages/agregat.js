@@ -86,11 +86,11 @@
   }
 
   async function jetonMembre(e) {
-    const totp = K.input({ inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6 });
+    const totp = K.reauthInput();
     K.modal('Jeton membre', h('div', {}, K.note('Le jeton contient le secret CHAP de la cible : à coller seulement dans l\'assistant de la tête.', 'warn'),
-      K.me && K.me.source === 'local' ? K.field('Code TOTP (ré-authentification)', totp) : null),
+      K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null),
     [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Afficher le jeton', kind: 'btn-primary', icon: 'key-round', action: async () => {
-      const r = await K.post('/api/agregat/jeton-membre', { iqn: e.iqn, totp: totp.value.trim() });
+      const r = await K.post('/api/agregat/jeton-membre', { iqn: e.iqn, totp: K.reauthVal(totp) });
       K.modal('Jeton membre', h('div', {}, K.kv([['Adresse', r.address], ['Taille', K.bytes(r.size)], ['Tête autorisée', h('span', { class: 'mono' }, r.head)]]),
         copier(r.jeton)), [{ label: 'Fermer' }], { icon: 'key-round', tone: 'network' });
     } }], { icon: 'key-round', tone: 'network' });
@@ -154,15 +154,15 @@
           if (!back && (desired.volume_groups || []).some((g) => g.name === c.name)) return 'Ce nom de groupe existe déjà.';
         } },
         { title: 'Récapitulatif', lead: 'Les sessions iSCSI sont ouvertes d\'abord ; rien n\'est écrit sur les LUN avant l\'aperçu du plan (simple) ou la création du cluster (HA).', render: (c) => {
-          const totp = K.input({ inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6 });
+          const totp = K.reauthInput();
           c._totp = totp;
           return h('div', {}, K.summary([['Usage', USAGES[c.usage]], ['Membres', K.plural(lireJetons(c.jetons).length, 'jeton')],
             c.usage === 'simple' ? ['Groupe', h('b', {}, c.name)] : null,
             c.usage === 'simple' ? ['Disques locaux', c.disks.length ? h('div', {}, c.disks.map((x) => h('div', { class: 'mono' }, K.short(x)))) : 'aucun'] : null]),
           c.usage === 'ha' ? K.note(haOn ? 'Les LUN sont ajoutées à chaud à la copie locale du disque répliqué. Le disque répliqué prend la taille de la plus petite des deux copies : ajouter aussi un membre à l\'autre tête.'
             : 'Ensuite : page Haute disponibilité → « Configurer » sur cette tête (créer le cluster) puis sur l\'autre tête (rejoindre). Le disque local choisi et les LUN des membres forment le disque répliqué.') : null,
-          K.me && K.me.source === 'local' ? K.field('Code TOTP (ré-authentification)', totp) : null);
-        }, collect: (c) => { c.totp = c._totp.value.trim(); } },
+          K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null);
+        }, collect: (c) => { c.totp = K.reauthVal(c._totp); } },
       ],
       finish: [{ label: 'Connecter les membres', kind: 'btn-primary', icon: 'combine', action: async (c) => {
         const res = await connecter(lireJetons(c.jetons), c.usage, c.totp);
@@ -179,14 +179,14 @@
   function ajouterMembre(head, desired) {
     const ta = h('textarea', { class: 'input mono', rows: 4, spellcheck: 'false' });
     const vgs = [...new Set(head.members.map((m) => m.vg).filter(Boolean))];
-    const totp = K.input({ inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6 });
+    const totp = K.reauthInput();
     const enHa = head.usage === 'ha' && head.ha;
     K.modal('Ajouter un membre', h('div', {}, K.field('Jetons membre', ta, 'Un jeton par ligne.'),
       enHa ? K.note('Les LUN agrandissent à chaud la copie locale du disque répliqué ; le disque répliqué prend la taille de la plus petite des deux copies : ajouter aussi un membre à l\'autre tête.')
         : vgs.length ? K.note(K.t('Les LUN seront ajoutées au groupe {g} (aperçu du plan ensuite).', { g: vgs[0] })) : null,
-      K.me && K.me.source === 'local' ? K.field('Code TOTP (ré-authentification)', totp) : null),
+      K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null),
     [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Connecter', kind: 'btn-primary', icon: 'combine', action: async () => {
-      const res = await connecter(lireJetons(ta.value), head.usage, totp.value.trim());
+      const res = await connecter(lireJetons(ta.value), head.usage, K.reauthVal(totp));
       const membres = res.members || [];
       if (enHa) { bilanAgrandi(res.agrandi); K.refresh(); return; }
       if (vgs.length) await K.change((d) => { const g = d.volume_groups.find((x) => x.name === vgs[0]); if (!g) return false; g.pvs.push(...membres.map((m) => m.byid)); },
@@ -197,11 +197,11 @@
   }
 
   function redimensionner() {
-    const totp = K.input({ inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6 });
+    const totp = K.reauthInput();
     K.modal('Agrandir le disque répliqué', h('div', {}, K.note('« drbdadm resize » : le disque répliqué prend la taille de la plus petite des deux copies, la nouvelle zone est synchronisée de l\'actif vers le passif ; sur le nœud actif, le PV est agrandi.'),
-      K.me && K.me.source === 'local' ? K.field('Code TOTP (ré-authentification)', totp) : null),
+      K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null),
     [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Agrandir', kind: 'btn-primary', icon: 'circle-arrow-up', action: async () => {
-      const r = await K.post('/api/agregat/redimensionner', { totp: totp.value.trim() });
+      const r = await K.post('/api/agregat/redimensionner', { totp: K.reauthVal(totp) });
       K.toast(K.t('Disque répliqué : {a} → {b}', { a: K.bytes(r.drbd_avant), b: K.bytes(r.drbd_apres) }) + (r.pvresize ? '' : ' — ' + K.t('appliquer le plan sur le nœud actif (PV agrandi)')), 'ok', 12000);
       K.refresh();
     } }], { icon: 'circle-arrow-up', tone: 'network' });

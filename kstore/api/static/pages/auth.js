@@ -36,7 +36,7 @@
           location.hash = '#/' + nxt.replace(/^\/+/, '');
         } catch (er) { K.err(er); } finally { go.disabled = false; }
       } },
-      K.field('Identifiant', user), K.field('Mot de passe', pw), K.field('Code TOTP', totp, 'Les 6 chiffres affichés par l\'application d\'authentification.'), go);
+      K.field('Identifiant', user), K.field('Mot de passe', pw), K.field('Code TOTP', totp, 'Les 6 chiffres affichés par l\'application d\'authentification ; vide si la double authentification n\'est pas activée.'), go);
       const erreur = q.get('erreur');
       el.append(h('div', { class: 'auth-wrap' }, brandSide(), h('div', { class: 'auth-main' }, h('div', { class: 'auth-card login-card' },
         K.langSelect ? h('div', { class: 'login-lang' }, K.langSelect(), K.themeSelect()) : null,
@@ -96,6 +96,13 @@
         h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Continuer', K.icon('chevron-right')))));
       }
 
+      // écran commun des appliances (1.7.4) : QR code (SVG du serveur), secret en texte dessous, URI en dernier
+      function blocQr(qr, session) {
+        return h('div', { class: 'qr-bloc' }, h('div', { class: 'label-upper' }, 'Scanner le QR code'), qr,
+          K.field('Secret TOTP', h('code', { class: 'mono qr-secret' }, session.totp_secret.replace(/(.{4})(?=.)/g, '$1 ')), 'À saisir dans l\'application si le QR code ne peut pas être scanné.'),
+          K.advanced('URI otpauth', h('code', { class: 'mono' }, session.otpauth_uri)));
+      }
+
       function e1() {
         if (session.pending) return e1fichier();
         const qr = h('div', { class: 'qr' });
@@ -111,23 +118,27 @@
         const pw = K.input({ type: 'password', autocomplete: 'new-password' });
         const pw2 = K.input({ type: 'password', autocomplete: 'new-password' });
         const totp = K.input({ inputmode: 'numeric', maxlength: 6, autocomplete: 'one-time-code', class: 'input mono' });
-        cadre('Compte local de secours', 'Toujours disponible, même sans Keycloak. La double authentification TOTP est obligatoire.', h('form', { class: 'form', onsubmit: async (e) => {
+        // double authentification facultative (1.7.4) : cochée d'office ici (le QR code est sous les yeux) ;
+        // décochée, le compte se connecte par mot de passe et la ré-authentification demande ce mot de passe
+        const avec = K.check('Activer la double authentification (TOTP)', true, {}, 'Recommandé : code à 6 chiffres de l\'application d\'authentification à chaque connexion.');
+        const blocTotp = h('div', { class: 'form' }, blocQr(qr, session),
+          K.row(K.field('Code TOTP affiché par l\'application', totp), h('div')));
+        avec.input.addEventListener('change', () => { blocTotp.style.display = avec.input.checked ? '' : 'none'; });
+        cadre('Compte local de secours', 'Toujours disponible, même sans Keycloak.', h('form', { class: 'form', onsubmit: async (e) => {
           e.preventDefault();
           if (pw.value !== pw2.value) { K.toast('Les mots de passe diffèrent.', 'error'); return; }
           try {
-            await K.api('POST', '/api/setup/finish', { setup_token: session.setup_token, username: user.value.trim(), password: pw.value, totp: totp.value.trim() }, { noAuthRedirect: true });
+            await K.api('POST', '/api/setup/finish', { setup_token: session.setup_token, username: user.value.trim(), password: pw.value, totp: totp.value.trim(), totp_enabled: avec.input.checked }, { noAuthRedirect: true });
             K.setup = await K.get('/api/setup/status');
             K.me = await K.get('/api/me');
             etape = 2; e2();
           } catch (er) { K.err(er); }
         } },
-        h('div', { class: 'form-row' }, h('div', {}, session.qr_svg ? qr : null),
-          h('div', { class: 'form' }, h('div', { class: 'label-upper' }, '1. Scanner le QR code'),
-            K.field('Secret TOTP', h('code', {}, session.totp_secret), 'À saisir dans l\'application si le QR code ne peut pas être scanné.'),
-            K.advanced('URI otpauth', h('code', { class: 'mono' }, session.otpauth_uri)))),
-        h('div', { class: 'label-upper' }, '2. Créer le compte'),
-        K.row(K.field('Identifiant', user), K.field('Code TOTP affiché par l\'application', totp)),
+        h('div', { class: 'label-upper' }, 'Compte'),
+        K.row(K.field('Identifiant', user), h('div')),
         K.row(K.field('Mot de passe', pw, '12 caractères minimum'), K.field('Confirmation', pw2)),
+        h('div', { class: 'label-upper' }, 'Double authentification'),
+        avec.el, blocTotp,
         h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, K.icon('shield-check'), 'Créer le compte'))));
       }
 
@@ -147,10 +158,8 @@
             etape = 2; e2();
           } catch (er) { K.err(er); }
         } },
-        h('div', { class: 'form-row' }, h('div', {}, session.qr_svg ? qr : null),
-          h('div', { class: 'form' }, K.field('Compte', h('code', {}, session.username)),
-            K.field('Secret TOTP', h('code', {}, session.totp_secret), 'À saisir dans l\'application si le QR code ne peut pas être scanné.'),
-            K.field('Code TOTP affiché par l\'application', totp))),
+        K.field('Compte', h('code', {}, session.username)), blocQr(qr, session),
+        K.row(K.field('Code TOTP affiché par l\'application', totp), h('div')),
         h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', type: 'submit' }, K.icon('shield-check'), 'Activer le compte'))));
       }
 

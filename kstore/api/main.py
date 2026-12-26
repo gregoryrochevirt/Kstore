@@ -166,15 +166,21 @@ def setup_finish(request: Request, response: Response, body: dict = Body(...)):
         if len(pw) < 12:
             raise HTTPException(400, 'mot de passe : 12 caractères minimum')
         pw_hash = auth.hash_password(pw)
-    if not auth.totp_check(s['totp'], str(body.get('totp', '')), user + ':setup'):
+    # double authentification facultative (1.7.4) : « totp_enabled » false = compte sans TOTP (défaut true : contrat
+    # de l'API d'avant 1.7.4 inchangé)
+    avec_totp = body.get('totp_enabled', True) is not False
+    if avec_totp and not auth.totp_check(s['totp'], str(body.get('totp', '')), user + ':setup'):
         raise HTTPException(400, 'code TOTP incorrect : vérifier l\'heure du téléphone')
-    db.write_secret(f'totp-{user}', s['totp'])
+    if avec_totp:
+        db.write_secret(f'totp-{user}', s['totp'])
+    auth.marquer_sans_totp(user, not avec_totp)
     db.x('INSERT INTO local_admin(username, pw_hash, created) VALUES(?,?,?)', (user, pw_hash, int(time.time())))
     db.delete_secret('enroll-code')
     db.x("DELETE FROM setting WHERE key='pending-admin'")
     _setup.clear()
     db.audit(user, ip(request), 'setup.finish', user, {'compte': 'admin local de secours',
-                                                      'origine': 'fichier de configuration' if pending else 'assistant'})
+                                                      'origine': 'fichier de configuration' if pending else 'assistant',
+                                                      'double authentification': avec_totp})
     u = User(sub=f'local:{user}', name=user, role='admin', source='local', auth_time=int(time.time()))
     auth.set_session(response, u)
     return {'ok': True}
@@ -219,7 +225,10 @@ def logout(request: Request, response: Response, u: User = Depends(auth.current)
 def me(u: User = Depends(auth.current)):
     from .. import qnap
     # menu « Matériel » : seulement sur un QNAP reconnu (DMI, lisible sans privilège)
-    return {**u.as_dict(), 'materiel': qnap.dmi_qnap(), 'lang': db.get_setting(_cle_langue(u))}
+    # totp : false pour un compte local sans double authentification (la ré-authentification demande alors le mot de
+    # passe du compte au lieu du code TOTP)
+    return {**u.as_dict(), 'materiel': qnap.dmi_qnap(), 'lang': db.get_setting(_cle_langue(u)),
+            'totp': not (u.source == 'local' and auth.sans_totp(u.name))}
 
 
 @app.get('/api/about')

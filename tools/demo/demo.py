@@ -7,6 +7,8 @@ documentation RFC 5737 : 192.0.2.x, 198.51.100.x, 203.0.113.x). Les opérations 
 Un compte local de démonstration est créé et son cookie de session écrit dans <dossier>/cookie.
 
 Usage : ~/.local/kstore-tools/venv/bin/python tools/demo/demo.py <dossier> [port=19100]
+        KSTORE_DEMO_ENROLEMENT=1 : aucun compte admin, code d'enrôlement ABCD-EF01-2345-6789 (assistant de premier
+        démarrage, tools/demo/captures-acces-admin.py)
 puis http://127.0.0.1:<port>/ (Chromium accepte le cookie « Secure » sur 127.0.0.1) ; captures :
 tools/demo/captures.py <dossier> [port].
 """
@@ -307,8 +309,13 @@ import uvicorn  # noqa: E402
 from kstore.api import auth, db, main  # noqa: E402
 
 db.conn()
-db.x('INSERT OR REPLACE INTO local_admin (username, pw_hash, created) VALUES (?, ?, ?)',
-     ('admin', 'x', int(time.time())))
+if os.environ.get('KSTORE_DEMO_ENROLEMENT') == '1':
+    # premier démarrage (captures de l'écran d'accès admin, 1.7.4) : aucun compte, code d'enrôlement d'exemple
+    db.x('DELETE FROM local_admin')
+    db.write_secret('enroll-code', 'ABCD-EF01-2345-6789')
+else:
+    db.x('INSERT OR REPLACE INTO local_admin (username, pw_hash, created) VALUES (?, ?, ?)',
+         ('admin', 'x', int(time.time())))
 if not db.latest_revision('applied'):
     from kstore.schema import DesiredState
     d = DesiredState.model_validate(DESIRED).model_dump()

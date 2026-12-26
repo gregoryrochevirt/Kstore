@@ -590,16 +590,26 @@ K.finishPending = (fn) => [
   { label: 'Ajouter et voir le plan', kind: 'btn-primary', icon: 'play', action: (ctx) => fn(ctx, true) },
 ];
 
+/* ================================================================== ré-authentification
+   Opérations destructives d'un compte local : code TOTP, ou mot de passe du compte quand la double authentification
+   n'est pas activée (1.7.4, /api/me « totp »: false). Même champ « totp » de l'API dans les deux cas. */
+K.sansTotp = () => !!(K.me && K.me.source === 'local' && K.me.totp === false);
+K.reauthInput = () => K.sansTotp()
+  ? K.input({ type: 'password', autocomplete: 'current-password', 'aria-label': 'mot de passe du compte' })
+  : K.input({ inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, 'aria-label': 'code TOTP à 6 chiffres' });
+K.reauthLabel = () => K.sansTotp() ? 'Mot de passe du compte (ré-authentification)' : 'Code TOTP (ré-authentification)';
+K.reauthVal = (inp) => (inp.type === 'password' ? inp.value : inp.value.trim()) || undefined;
+
 /* ================================================================== confirmation destructive */
 K.confirmDanger = function (title, message, name, onok) {
   const inp = K.input({ autocomplete: 'off', spellcheck: 'false' });
-  const totp = K.input({ inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, 'aria-label': 'code TOTP à 6 chiffres' });
+  const totp = K.reauthInput();
   const body = h('div', {}, K.note(message, 'danger'),
     K.field(h('span', {}, 'Saisir ', h('code', {}, name), ' pour confirmer'), inp),
-    K.me && K.me.source === 'local' ? h('div', { class: 'form' }, h('div', { class: 'sep' }), K.field('Code TOTP (ré-authentification)', totp)) : null);
+    K.me && K.me.source === 'local' ? h('div', { class: 'form' }, h('div', { class: 'sep' }), K.field(K.reauthLabel(), totp)) : null);
   K.modal(title, body, [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Confirmer', kind: 'btn-danger-fill', icon: 'triangle-alert', action: async () => {
     if (inp.value !== name) { K.toast('Le nom saisi ne correspond pas.', 'error'); return true; }
-    await onok(inp.value, totp.value.trim());
+    await onok(inp.value, K.reauthVal(totp));
   } }], { icon: 'triangle-alert', tone: 'block' });
 };
 
@@ -722,7 +732,7 @@ K.showPlan = function (desired, secrets, plan, opts = {}) {
       u.steps.map((s) => { n++; return h('div', { class: 'plan-step' }, h('span', { class: 'n' }, String(n)), h('span', { class: 'a' }, s.action),
         h('span', { class: 'o' }, s.object), h('span', { class: 'ba' }, s.before, h('span', { class: 'arrow' }, '→'), s.after)); })));
     const confirmInputs = (plan.confirm || []).map((name) => ({ name, input: K.input({ autocomplete: 'off', spellcheck: 'false' }) }));
-    const totp = K.input({ inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, 'aria-label': 'code TOTP à 6 chiffres' });
+    const totp = K.reauthInput();
     const reason = K.input({ value: opts.reason || '', maxlength: 200 });
     const body = h('div', {},
       opts.changes ? h('div', {}, h('div', { class: 'label-upper' }, 'Changements demandés'),
@@ -735,14 +745,14 @@ K.showPlan = function (desired, secrets, plan, opts = {}) {
         : K.note('Toutes les étapes sont réversibles : en cas d\'échec, elles sont défaites automatiquement (retour arrière).', 'ok'),
       confirmInputs.length ? h('div', { class: 'confirm-box form' }, h('div', { class: 'label-upper' }, 'Confirmation des opérations destructives'),
         confirmInputs.map((c) => K.field(h('span', {}, 'Saisir ', h('code', {}, c.name)), c.input)),
-        K.me && K.me.source === 'local' ? K.field('Code TOTP (ré-authentification)', totp) : null) : null,
+        K.me && K.me.source === 'local' ? K.field(K.reauthLabel(), totp) : null) : null,
       h('div', { class: 'form' }, K.field('Motif (journal d\'audit)', reason)));
     K.modal('Aperçu du plan', body, [
       { label: 'Annuler', kind: 'btn-ghost', action: () => resolve(null) },
       { label: confirmInputs.length ? 'Appliquer (confirmation)' : 'Appliquer', kind: confirmInputs.length ? 'btn-danger-fill' : 'btn-primary', icon: 'play', action: async () => {
         for (const c of confirmInputs) if (c.input.value !== c.name) { K.toast('Confirmation incorrecte pour « ' + c.name + ' ».', 'error'); return true; }
         const r = await K.post('/api/apply', { desired, hash: plan.hash, confirm: confirmInputs.map((c) => c.name), secrets,
-          reason: reason.value, plan, totp: totp.value.trim() || undefined });
+          reason: reason.value, plan, totp: K.reauthVal(totp) });
         const j = await K.watchJob(r.job, 'Application du plan', { icon: 'play' });
         resolve(j);
         if (!opts.changes) K.refresh();

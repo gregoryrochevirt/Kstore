@@ -104,18 +104,44 @@ def enroll_code(force=False) -> str | None:
     return open(ENROLL).read().strip()
 
 
+def _comptes() -> list[str]:
+    if not os.path.exists(DB):
+        return []
+    c = sqlite3.connect(DB)
+    try:
+        return [r[0] for r in c.execute('SELECT username FROM local_admin ORDER BY username')]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        c.close()
+
+
+def issue_texte(ips: list[str], code: str | None, pending: str | None = None, comptes: list[str] | None = None) -> str:
+    """Bannière de la console (/etc/issue.d/kstore.issue), en français et en anglais (règle commune des appliances,
+    1.7.4) : adresse https, compte admin, code d'enrôlement, procédure de secours (compte console kstore-ops)."""
+    adr = [f'    https://{ip}/' for ip in ips if ':' not in ip] or ['    (aucune adresse IPv4 / no IPv4 address)']
+    lines = ['', 'kstore — interface d\'administration / administration interface :'] + adr
+    if comptes:
+        lines += ['', f'Compte administrateur / Administrator account : {", ".join(comptes)}']
+    if pending:
+        lines += ['', f'Compte administrateur / Administrator account : {pending}',
+                  '  Première connexion : identifiant + mot de passe, puis double authentification (QR code).',
+                  '  First sign-in: username + password, then two-factor authentication (QR code).']
+    if code:
+        lines += ['', f'Code d\'enrôlement / Enrolment code : {code}',
+                  '  Saisir ce code dans l\'interface web pour créer le compte administrateur.',
+                  '  Enter this code in the web interface to create the administrator account.']
+    lines += ['', 'Secours / Recovery : connexion en console avec le compte kstore-ops, puis',
+              '                     sign in on the console with the kstore-ops account, then',
+              '    sudo kstore-ctl reset-admin', '']
+    return '\n'.join(lines) + '\n'
+
+
 def _issue(code: str | None, pending: str | None = None):
     ips = subprocess.run(['hostname', '-I'], capture_output=True, text=True).stdout.split()
-    lines = ['', 'kstore — interface d\'administration :']
-    lines += [f'    https://{ip}/' for ip in ips if ':' not in ip] or ['    (aucune adresse IPv4)']
-    if pending:
-        lines += ['', f'Compte admin défini par le fichier de configuration : {pending} (première connexion : '
-                      'identifiant + mot de passe, puis enrôlement du TOTP)']
-    if code:
-        lines += ['', f'Code d\'enrôlement (création du compte admin de secours) : {code}']
     os.makedirs('/etc/issue.d', exist_ok=True)
     with open('/etc/issue.d/kstore.issue', 'w') as f:
-        f.write('\n'.join(lines) + '\n\n')
+        f.write(issue_texte(ips, code, pending, [] if (code or pending) else _comptes()))
 
 
 def _call_cfg(op, args=None, timeout=3600):
@@ -281,7 +307,7 @@ def reset_admin():
     c.commit()
     c.close()
     c = sqlite3.connect(DB)
-    c.execute("DELETE FROM setting WHERE key='pending-admin'")
+    c.execute("DELETE FROM setting WHERE key='pending-admin' OR key LIKE 'totp-off:%'")
     c.commit()
     c.close()
     code = enroll_code(force=True)

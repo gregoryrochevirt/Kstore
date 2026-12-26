@@ -9,7 +9,7 @@
     weekly: K.t('chaque {j} à {h}', { j: K.t((JOURS.find((j) => j[0] === r.weekday) || [0, r.weekday])[1]), h: r.at }) })[r.schedule] || r.schedule;
   const capables = (d) => (d.volumes || []).filter((v) => (v.zpool && v.fs === 'zfs') || (v.vg && v.thin && ['ext4', 'xfs'].includes(v.fs)));
   const quand = (t) => t ? K.date(t) + ' (' + K.ago(t) + ')' : '—';
-  const totpChamp = () => K.me && K.me.source === 'local' ? K.input({ inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, 'aria-label': 'code TOTP à 6 chiffres' }) : null;
+  const totpChamp = () => K.me && K.me.source === 'local' ? K.reauthInput() : null;
   const etatPill = (e) => !e || !e.state ? K.pill('jamais lancée', 'off') : e.running || e.state === 'running' ? K.pill('en cours', 'info', 'activity')
     : e.state === 'ok' ? K.pill('à jour', 'ok') : K.pill('échec', 'danger');
 
@@ -23,9 +23,9 @@
       K.note('Sur le kstore qui recevra les copies : Réplication > Recevoir > « Jeton d\'appairage ». Le jeton (usage unique, 1 h) contient son adresse, l\'empreinte de son certificat et un secret ; ce kstore lui remet sa clé SSH de réplication.'),
       K.field('Nom de la cible', nom, 'minuscules, chiffres, tirets (ex. hors-site)'), K.field('Jeton d\'appairage', jeton),
       K.field('Adresse de la cible', adr, 'facultatif : sinon les adresses contenues dans le jeton sont essayées'),
-      totp ? K.field('Code TOTP (ré-authentification)', totp) : null),
+      totp ? K.field(K.reauthLabel(), totp) : null),
     [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Appairer', kind: 'btn-primary', icon: 'link', action: async () => {
-      const r = await K.post('/api/repl/cibles', { nom: nom.value.trim(), jeton: jeton.value.trim(), adresse: adr.value.trim() || undefined, totp: totp ? totp.value.trim() : undefined });
+      const r = await K.post('/api/repl/cibles', { nom: nom.value.trim(), jeton: jeton.value.trim(), adresse: adr.value.trim() || undefined, totp: totp ? K.reauthVal(totp) : undefined });
       K.toast(K.t('Cible {n} appairée ({h}).', { n: nom.value.trim(), h: r.host }), 'ok'); K.refresh();
     } }], { icon: 'link', tone: 'snapshots' });
   }
@@ -103,9 +103,9 @@
     mode.addEventListener('change', sync); sync();
     K.modal(K.t('Restaurer {v}', { v: version }), h('div', { class: 'form' }, K.field('Où', mode),
       K.note(K.t('« Nouveau dossier » : /srv/kstore/{vol}/restauration-{v}/ (rien n\'est effacé). « À la place » : le volume reprend le contenu de la version ; les fichiers créés depuis sont supprimés.', { vol: r.volume, v: version })),
-      confF, totp ? K.field('Code TOTP (ré-authentification)', totp) : null),
+      confF, totp ? K.field(K.reauthLabel(), totp) : null),
     [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Restaurer', kind: 'btn-danger', icon: 'rotate-ccw', action: async () => {
-      await K.post('/api/repl/jobs/' + encodeURIComponent(r.name) + '/restaurer', { version, mode: mode.value, confirm: conf.value, totp: totp ? totp.value.trim() : undefined });
+      await K.post('/api/repl/jobs/' + encodeURIComponent(r.name) + '/restaurer', { version, mode: mode.value, confirm: conf.value, totp: totp ? K.reauthVal(totp) : undefined });
       K.toast('Restauration lancée ; suivi dans cette page.', 'ok'); K.refresh();
     } }], { icon: 'rotate-ccw', tone: 'block' });
   }
@@ -130,12 +130,12 @@
   async function jeton() {
     const totp = totpChamp();
     const go = async () => {
-      const r = await K.post('/api/repl/jeton', { totp: totp ? totp.value.trim() : undefined });
+      const r = await K.post('/api/repl/jeton', { totp: totp ? K.reauthVal(totp) : undefined });
       K.modal('Jeton d\'appairage', h('div', {}, K.note(K.t('À coller sur le kstore source (Réplication > « Appairer une cible ») avant {t}. Usage unique.', { t: K.date(r.expire) }), 'warn'),
         h('pre', { class: 'joblog mono' }, r.jeton)), [{ label: 'Fermer' }], { icon: 'key-round' });
     };
     if (!totp) return go();
-    K.modal('Jeton d\'appairage', K.field('Code TOTP (ré-authentification)', totp), [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Générer', kind: 'btn-primary', icon: 'key-round', action: go }], { icon: 'key-round' });
+    K.modal('Jeton d\'appairage', K.field(K.reauthLabel(), totp), [{ label: 'Annuler', kind: 'btn-ghost' }, { label: 'Générer', kind: 'btn-primary', icon: 'key-round', action: go }], { icon: 'key-round' });
   }
 
   K.pages.repl = {

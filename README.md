@@ -58,8 +58,8 @@ High availability, captured on a test cluster (addresses masked):
 **Identities and access**
 - Local users and groups, Active Directory join (winbind), optional Keycloak / OpenID Connect sign-in with group →
   role mapping (admin / operator / reader).
-- A local break-glass admin account with TOTP is always available; API tokens; tamper-evident audit log (SHA-256
-  chained, also sent to syslog).
+- A local break-glass admin account is always available, with optional TOTP two-factor authentication (QR code);
+  API tokens; tamper-evident audit log (SHA-256 chained, also sent to syslog).
 
 **Safe changes**
 - Every change goes through *desired state → plan → apply*: you see the plan before applying it, destructive steps
@@ -141,7 +141,8 @@ file); with a complete configuration file it asks no question at all.
 1. Boot the machine on the ISO (DHCP network with Internet access to `deb.debian.org`, which provides the packages,
    ZFS included). Secure Boot must be disabled (the ZFS module is unsigned).
 2. When installation is finished the machine reboots; the console shows `https://<ip>/` and an **enrollment code**.
-3. Open that address, enter the code, scan the TOTP QR code and create the local admin account.
+3. Open that address, enter the code and create the local admin account; two-factor authentication (TOTP) is
+   offered with a QR code and the secret written below it.
 
 The installer uses a French locale and keyboard by default; the web interface follows the browser language.
 SSH is closed by default (key-only, console account locked); a maintenance SSH access can be opened temporarily from
@@ -150,8 +151,12 @@ SSH is closed by default (key-only, console account locked); a maintenance SSH a
 ### OVA
 
 Import the OVA (built as 4 vCPU / 8 GB RAM / one 40 GB system disk, adjust as needed), add data disks, power it on: each copy regenerates
-its SSH host keys, certificate and machine ID, then shows an enrollment code on the console. On VMware, set
-`disk.EnableUUID = TRUE` (VM powered off) so that data disks get stable `/dev/disk/by-id` names.
+its SSH host keys, certificate and machine ID. The deployment properties set the host name, IPv4 address / prefix
+(empty = DHCP), gateway, DNS, search domain, NTP, administrator username and password, and "Enable two-factor
+authentication (TOTP)" (unchecked by default; when checked, the QR code is shown at first sign-in). The administrator
+password is also given to the `kstore-ops` console account, used for recovery (`sudo kstore-ctl reset-admin`).
+Without a password, the console shows an enrollment code. On VMware, set `disk.EnableUUID = TRUE` (VM powered off)
+so that data disks get stable `/dev/disk/by-id` names.
 
 ### Debian package
 

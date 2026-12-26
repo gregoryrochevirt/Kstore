@@ -1,5 +1,13 @@
 {
 "exact": {
+"Mot de passe du compte (ré-authentification)": "Account password (re-authentication)",
+"mot de passe du compte": "account password",
+"Activer la double authentification (TOTP)": "Enable two-factor authentication (TOTP)",
+"Les 6 chiffres affichés par l'application d'authentification ; vide si la double authentification n'est pas activée.": "The 6 digits shown by the authenticator app; empty if two-factor authentication is not enabled.",
+"Scanner le QR code": "Scan the QR code",
+"Toujours disponible, même sans Keycloak.": "Always available, even without Keycloak.",
+"Recommandé : code à 6 chiffres de l'application d'authentification à chaque connexion.": "Recommended: 6-digit code from the authenticator app at each sign-in.",
+"mot de passe du compte requis pour une opération destructive": "account password required for a destructive operation",
 "636 et 3268": "636 and 3268",
 "137-139": "137-139",
 "Kerberos": "Kerberos",

@@ -149,16 +149,16 @@ def otpauth_uri(secret: str, user: str, host: str) -> str:
     return f'otpauth://totp/{label}?secret={secret}&issuer=kstore&algorithm=SHA1&digits=6&period=30'
 
 
-def qr_svg(data: str) -> str | None:
-    try:
-        import qrcode
-        import qrcode.image.svg
-    except ImportError:
-        return None
+def qr_svg(data: str) -> str:
+    """QR code SVG (python3-qrcode, dépendance du paquet) : toujours fourni avec un secret TOTP ; bibliothèque absente =
+    erreur explicite plutôt qu'un écran sans QR code."""
+    import qrcode
+    import qrcode.image.svg
     img = qrcode.make(data, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2)
     buf = io.BytesIO()
     img.save(buf)
-    return buf.getvalue().decode()
+    t = buf.getvalue().decode()
+    return t[t.index('<svg'):]
 
 
 # ---------------------------------------------------------------------------------------------- anti-force brute
@@ -180,11 +180,28 @@ def fail(ip: str):
         _fails.setdefault(ip, []).append(time.time())
 
 
+# Double authentification facultative (1.7.4) : un compte admin local créé sans TOTP (case « Activer la double
+# authentification » décochée à l'assistant, propriété OVF kstore.admin_totp = false) porte le réglage explicite
+# « totp-off:<compte> ». Sans ce réglage, un compte sans secret TOTP reste refusé (comme avant 1.7.4).
+def sans_totp(username: str) -> bool:
+    return bool(db.get_setting(f'totp-off:{username}'))
+
+
+def marquer_sans_totp(username: str, off: bool):
+    if off:
+        db.set_setting(f'totp-off:{username}', True)
+        db.delete_secret(f'totp-{username}')
+    else:
+        db.x('DELETE FROM setting WHERE key=?', (f'totp-off:{username}',))
+
+
 def local_login(username: str, password: str, code: str, ip: str) -> User:
     throttle(ip)
     rows = db.q('SELECT * FROM local_admin WHERE username=?', (username,))
-    sec = db.read_secret(f'totp-{username}') if rows else None
-    if not rows or not check_password(password, rows[0]['pw_hash']) or not sec or not totp_check(sec, code, username):
+    off = bool(rows) and sans_totp(username)
+    sec = db.read_secret(f'totp-{username}') if rows and not off else None
+    if not rows or not check_password(password, rows[0]['pw_hash']) or \
+            (not off and (not sec or not totp_check(sec, code, username))):
         fail(ip)
         db.audit(username or '?', ip, 'login.local', username, result='refusé')
         raise HTTPException(401, 'identifiants ou code TOTP invalides')
@@ -404,6 +421,12 @@ def require_reauth(u: User, totp: str | None):
     if u.source == 'token':
         return
     if u.source == 'local':
+        if sans_totp(u.name):
+            # compte sans double authentification : le mot de passe du compte (même champ « totp » de l'API)
+            rows = db.q('SELECT pw_hash FROM local_admin WHERE username=?', (u.name,))
+            if not rows or not check_password(totp or '', rows[0]['pw_hash']):
+                raise HTTPException(401, 'mot de passe du compte requis pour une opération destructive')
+            return
         sec = db.read_secret(f'totp-{u.name}')
         if not sec or not totp_check(sec, totp or '', u.name):
             raise HTTPException(401, 'code TOTP requis pour une opération destructive')
