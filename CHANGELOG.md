@@ -3,6 +3,10 @@
 Les notes de chaque section sont reprises telles quelles dans les releases et affichées par le bouton
 « Mettre à jour kstore » (page Mises à jour).
 
+## 1.7.6 — 2026-12-26 — Écran de connexion
+- **Lien « À propos de kstore » de l'écran de connexion** : l'icône touchait le texte ; elle en est séparée et centrée sur la ligne, en français et en anglais, en clair et en sombre.
+- **Appli kstore-config** : version alignée sur celle de kstore (1.7.6).
+
 ## 1.7.5 — 2026-12-26 — Administration commune des applis
 - **Connexion Active Directory (LDAPS) à l'interface** : page Accès & sécurité, carte « Active Directory (LDAPS) » : serveurs (essayés dans l'ordre), base de recherche, attribut de l'identifiant (`sAMAccountName` ou `userPrincipalName`), compte de liaison en lecture (mot de passe jamais relu), certificat de l'autorité facultatif, StartTLS sur le port 389 en option, et groupes qui donnent les rôles Administrateur, Opérateur et Lecture (`dl-stockage-fc`, `dl-stockage-rw`, `dl-stockage-ro` par défaut, groupes imbriqués compris). Bouton « Tester » (liaison et, en option, un compte et ses groupes). Le rôle est recalculé à chaque requête ; un compte retiré des groupes perd l'accès. Les opérations destructives redemandent le mot de passe AD.
 - **Méthodes d'accès** : un tableau en tête de la page Accès & sécurité active ou désactive Keycloak (OIDC) et Active Directory ; le compte local de secours reste toujours actif. Les comptes locaux sont listés avec leur rôle, leur double authentification et leur dernière connexion.

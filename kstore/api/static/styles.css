@@ -648,6 +648,9 @@ a.kpi:hover .k-lbl { text-decoration: underline; }
 .auth-card { width: 100%; max-width: 420px; }
 .auth-card h1 { font-size: 26px; font-weight: 300; margin-bottom: 4px; }
 .auth-card .lead { color: var(--text-2); margin: 0 0 22px; font-size: 14px; }
+/* écran de connexion : espace entre l'icône et le texte du lien « À propos de kstore » (1.7.6) */
+.login-foot a { display: inline-flex; align-items: center; gap: 6px; }
+.login-foot a .ico-sm { vertical-align: 0; flex: none; }
 .or { display: flex; align-items: center; gap: 12px; color: var(--text-2); margin: 18px 0; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; }
 .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line-soft); }
 .btn-block { width: 100%; }
